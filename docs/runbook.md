@@ -182,3 +182,4 @@ Record the date and the result each time.
 | 2026-12-07 | Console killed | launchd started it again within a second and it served again |
 | 2026-12-07 | Opened on the Phone (agent running) | Home loads, "Host OK" |
 | 2026-12-07 | Host restarted, no hand login | automatic login, agent started on its own (first run since boot); serving 18 s after boot; opened on the Phone |
+| 2026-12-07 | Setup script after a rebuild (issue 03 merged) | first try: the agent was only kickstarted and launchd refused the new executable (`last exit reason = OS_REASON_CODESIGNING`), Console down; the script now unloads and reloads the agent and checks it is running. Rerun: new executable running and serving; the run after it said "Nothing changed" |
