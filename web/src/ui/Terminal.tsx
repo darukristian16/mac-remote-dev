@@ -3,8 +3,14 @@
  * messages carry the terminal's bytes both ways, a text message {"cols","rows"} says the terminal's
  * size. Colours and type come from the tokens (DESIGN.md), read again when the theme changes. The
  * server closes with 4000 when the session ended; any other close is retried.
+ *
+ * On a touch screen a bar under the terminal holds the keys a phone keyboard lacks and a composer:
+ * a native text field (dictation, autocorrect) whose Send types the text into Claude, then Enter.
  */
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { ArrowDown, ArrowUp, CornerDownLeft, type LucideIcon } from 'lucide-preact';
+import { Icon } from './Icon';
+import { Section } from './Page';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
@@ -46,12 +52,34 @@ function tokenFont() {
   return { fontSize: size, lineHeight: Math.max(1, line / normal), fontFamily: family };
 }
 
+/** The keys a phone keyboard lacks (owner's choice: 7 keys at 48px). Arrows follow the cursor-key mode. */
+const KEYS: { label: string; name: string; icon?: LucideIcon; seq: (app: boolean) => string }[] = [
+  { label: 'Esc', name: 'Escape', seq: () => '\x1b' },
+  { label: 'Tab', name: 'Tab', seq: () => '\t' },
+  { label: '⇧Tab', name: 'Shift Tab', seq: () => '\x1b[Z' },
+  { label: '', name: 'Up', icon: ArrowUp, seq: (app) => (app ? '\x1bOA' : '\x1b[A') },
+  { label: '', name: 'Down', icon: ArrowDown, seq: (app) => (app ? '\x1bOB' : '\x1b[B') },
+  { label: '^C', name: 'Control C', seq: () => '\x03' },
+  { label: '', name: 'Enter', icon: CornerDownLeft, seq: () => '\r' },
+];
+
+/** The gap between typing the composer's text and pressing Enter, so Claude reads them as two keystrokes, not one paste. */
+const ENTER_AFTER_MS = 60;
+
+/** How much shorter than the full page the view must be, while typing, to count as the keyboard being open. */
+const KEYBOARD_MIN_PX = 150;
+
+/** Keeps focus where it is (the composer or the terminal), so the phone keyboard stays open. */
+const keepFocus = (e: Event) => e.preventDefault();
+
 export function Terminal({ id, label, readOnly, onState }: {
   id: string; label: string; readOnly: boolean; onState: (s: TerminalState, reason?: string) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const term = useRef<XTerm | null>(null);
   const t = useStore(theme);
+  const [connected, setConnected] = useState(false);
+  const [draft, setDraft] = useState('');
 
   // One xterm and one connection per session shown.
   useEffect(() => {
@@ -76,10 +104,11 @@ export function Terminal({ id, label, readOnly, onState }: {
       ws = new WebSocket(url);
       ws.binaryType = 'arraybuffer';
       // Shown first, then sized: a hidden terminal has no size to fit. tmux redraws on attach.
-      ws.onopen = () => { x.reset(); onState('open'); requestAnimationFrame(() => { fit.fit(); sendSize(); }); };
+      ws.onopen = () => { x.reset(); setConnected(true); onState('open'); requestAnimationFrame(() => { fit.fit(); sendSize(); }); };
       ws.onmessage = (e) => { if (e.data instanceof ArrayBuffer) x.write(new Uint8Array(e.data)); };
       ws.onclose = (e) => {
         if (gone) return;
+        setConnected(false);
         if (e.code === 4000) { onState('ended'); return; }
         onState('retrying', e.reason);
         retry = window.setTimeout(attach, RETRY_MS);
@@ -113,5 +142,61 @@ export function Terminal({ id, label, readOnly, onState }: {
 
   useEffect(() => { if (term.current) term.current.options.disableStdin = readOnly; }, [readOnly]);
 
-  return <div class="term" ref={box} />;
+  // While the phone keyboard is open the tab bar steps aside (body.kb-open), so the terminal and its
+  // bar keep the room above the keyboard. The page resizes with the keyboard (interactive-widget).
+  useEffect(() => {
+    let full = Math.max(innerHeight, visualViewport?.height ?? 0);
+    const update = () => {
+      const view = visualViewport?.height ?? innerHeight;
+      const a = document.activeElement;
+      const typing = a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement;
+      if (!typing) full = Math.max(full, innerHeight, view);
+      document.body.classList.toggle('kb-open', typing && full - view > KEYBOARD_MIN_PX);
+    };
+    addEventListener('resize', update);
+    visualViewport?.addEventListener('resize', update);
+    document.addEventListener('focusin', update);
+    document.addEventListener('focusout', update);
+    return () => {
+      removeEventListener('resize', update);
+      visualViewport?.removeEventListener('resize', update);
+      document.removeEventListener('focusin', update);
+      document.removeEventListener('focusout', update);
+      document.body.classList.remove('kb-open');
+    };
+  }, []);
+
+  const disabled = readOnly || !connected;
+  const send = (data: string) => term.current?.input(data, true);
+  const onKey = (k: (typeof KEYS)[number]) => send(k.seq(!!term.current?.modes.applicationCursorKeysMode));
+  const onSubmit = (e: Event) => {
+    e.preventDefault();
+    if (disabled || draft === '') return;
+    send(draft);
+    setDraft('');
+    setTimeout(() => send('\r'), ENTER_AFTER_MS);
+  };
+
+  return (
+    <>
+      <Section><div class="term" ref={box} /></Section>
+      <div class="termbar">
+        <div class="keys" role="group" aria-label="Terminal keys">
+          {KEYS.map((k) => (
+            <button type="button" class="key" key={k.name} aria-label={k.name} disabled={disabled}
+              onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={() => onKey(k)}>
+              {k.icon ? <Icon of={k.icon} /> : k.label}
+            </button>
+          ))}
+        </div>
+        <form class="compose" onSubmit={onSubmit}>
+          <label class="sr" for={`compose-${id}`}>Message Claude</label>
+          <input id={`compose-${id}`} class="field" type="text" value={draft} placeholder="Message Claude" enterkeyhint="send"
+            autocomplete="off" disabled={disabled} onInput={(e) => setDraft(e.currentTarget.value)} />
+          <button type="submit" class="btn btn-primary" disabled={disabled || draft === ''}
+            onPointerDown={keepFocus} onMouseDown={keepFocus}>Send</button>
+        </form>
+      </div>
+    </>
+  );
 }

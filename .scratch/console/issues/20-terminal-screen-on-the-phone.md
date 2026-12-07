@@ -1,15 +1,17 @@
 # 20: Terminal screen on the Phone
 
-**What to build:** The Terminal screen becomes comfortable on the Phone: a key bar (Esc, Tab, Shift+Tab, Ctrl+C, arrows, Enter, `/`, `@`), a native composer field with Send and Insert (dictation works; avoids xterm.js composition bugs on mobile keyboards), a reader view of the pane's scrollback, and sending a file or photo to the Host with its path inserted.
+**What to build:** The Terminal screen becomes comfortable on the Phone: a key bar (owner's choice 2026-12-07: Esc, Tab, Shift+Tab, ↑, ↓, Ctrl+C, Enter, 48px each; ← → dropped, the composer edits text), a native composer field with Send and Insert (dictation works; avoids xterm.js composition bugs on mobile keyboards), a reader view of the pane's scrollback, and sending a file or photo to the Host with its path inserted.
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
-- [ ] Key bar sends the right sequences; Shift+Tab cycles Claude's mode
-- [ ] Composer: Send types the text and Enter; Insert types it only; dictation via the Phone keyboard works
+- [x] Key bar sends the right sequences (arrows follow the cursor-key mode); keys never take focus, so the keyboard stays open; the tab bar steps aside while typing and the terminal stays above the bar
+- [ ] Manual (Phone): Shift+Tab cycles Claude's mode; ↓ ⏎ answers a Claude menu; the keyboard never covers Claude's prompt
+- [x] Composer: Send types the text, then Enter (Insert left out for now)
+- [ ] Manual (Phone): dictation into the composer works
 - [ ] Reader view shows the pane's history, readable and searchable on the Phone
 - [ ] Upload lands in a Console-owned folder on the Host and inserts its path
-- [ ] Playwright tests for key bar and composer against a stand-in program; manual check on the Phone
+- [x] Playwright tests for key bar and composer against a stand-in program
 
 Spec: `.scratch/console/SPEC.md`.

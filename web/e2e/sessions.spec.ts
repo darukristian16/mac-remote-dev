@@ -84,3 +84,32 @@ test('a session that ends while open says so', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'This session has ended' })).toBeVisible();
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('app');
 });
+
+test('on the phone, the key row and the composer type into the session', async ({ page }) => {
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  await page.getByRole('button', { name: /^app/ }).click();
+  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('dialog', { name: 'New Claude session' }).getByRole('button', { name: 'Start' }).click();
+  const term = page.locator('.term');
+  await expect(term).toContainText('Claude stand-in ready');
+
+  // The composer types the text, then Enter.
+  const composer = page.getByRole('textbox', { name: 'Message Claude' });
+  await composer.fill('hello from the phone');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(term).toContainText('got hello from the phone');
+  await expect(composer).toHaveValue('');
+
+  // A key sends its sequence (the terminal echoes ↓ as ^[[B); Enter ends the line; focus stays put.
+  await composer.focus();
+  const keys = page.getByRole('group', { name: 'Terminal keys' });
+  await keys.getByRole('button', { name: 'Down' }).click();
+  await keys.getByRole('button', { name: 'Enter' }).click();
+  await expect(term).toContainText('^[[B'); // the line discipline's echo of ESC [ B
+  await expect(composer).toBeFocused();
+
+  // ^C interrupts: the stand-in stops and the session ends.
+  await keys.getByRole('button', { name: 'Control C' }).click();
+  await expect(page.getByRole('heading', { name: 'This session has ended' })).toBeVisible();
+});

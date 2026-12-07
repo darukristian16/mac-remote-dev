@@ -126,6 +126,33 @@ main:has(.term) {
 .term-fill, .term-fill > .section { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .term { flex: 1; min-height: 0; padding: var(--s-2); background: var(--surface); border-radius: var(--r-md); overflow: hidden; }
 .term .xterm { height: 100%; }
+/* under it on a touch screen: the keys a phone keyboard lacks, and a composer */
+.termbar { display: none; }
+@media (pointer: coarse) {
+  .termbar {
+    flex: none; display: flex; flex-direction: column; gap: var(--s-2); margin-top: var(--s-3);
+    padding: var(--s-3) var(--gutter); background: var(--bg); border-top: 1px solid var(--line);
+  }
+}
+.keys { display: flex; gap: var(--s-1); }
+.key {
+  flex: 1; min-width: 0; min-height: var(--target); display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; border: none; border-radius: var(--r-sm); background: var(--surface-2); color: var(--text); font: var(--t-button);
+  transition: transform var(--dur-press) var(--ease-enter);
+}
+.key:disabled { opacity: 0.45; }
+.key:active:not(:disabled) { transform: scale(0.98); }
+.compose { display: flex; gap: var(--s-2); }
+.compose .field { flex: 1; min-width: 0; }
+/* on a touch screen the bar sits on the tab bar, as the bottom action bar does: no page padding under it */
+@media (pointer: coarse) {
+  body:has(main .term) { padding-bottom: calc(var(--tabbar) + env(safe-area-inset-bottom)); }
+  main:has(.term) { height: calc(100dvh - var(--row) - 1px - var(--tabbar) - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+}
+/* the phone keyboard is open while typing on the Terminal screen: the tab bar steps aside */
+body.kb-open:has(main .term) { padding-bottom: 0; }
+body.kb-open .tabbar { display: none; }
+body.kb-open main:has(.term) { height: calc(100dvh - var(--row) - 1px - env(safe-area-inset-top)); }
 
 /* segmented control */
 .seg { display: flex; gap: var(--s-1); padding: var(--s-1); border-radius: var(--r-md); background: var(--surface-2); }
@@ -261,5 +288,5 @@ main.has-action { padding-bottom: calc(var(--target) + 2 * var(--s-3)); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
   .screen-push, .screen-pop, .status-pulse, .sk, .backdrop, .sheet, .backdrop.leaving, .backdrop.leaving .sheet { animation: none !important; }
-  .btn:active:not(:disabled) { transform: none; }
+  .btn:active:not(:disabled), .key:active:not(:disabled) { transform: none; }
 }

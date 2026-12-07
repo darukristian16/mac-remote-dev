@@ -234,9 +234,7 @@ export function SessionScreen({ id }: { id: string }) {
         <Section><p class="card">{`Lost the connection to this session${why ? ` (${why})` : ''}. Reconnecting…`}</p></Section>
       )}
       <div class="term-fill" hidden={state !== 'open'}>
-        <Section>
-          <Terminal id={x.id} label={`Claude session in ${p?.name ?? x.project}`} readOnly={!online} onState={onState} />
-        </Section>
+        <Terminal id={x.id} label={`Claude session in ${p?.name ?? x.project}`} readOnly={!online} onState={onState} />
       </div>
     </Page>
   );
