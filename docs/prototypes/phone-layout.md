@@ -2,7 +2,7 @@
 
 **Question.** Which phone layout should the Console use, and does it need gestures (TypeScript SPA) or not (htmx)?
 
-**Source.** Branch `prototype/phone-layout` (throwaway, not for merging). Round 1 (`4b193c0`) compared four layouts: bottom tabs, attention feed, project-first drill-down, gestures. Round 2 (`3790a51`, `fccbd61`) is the merged design the owner approved. Run it with `git switch prototype/phone-layout && npm run prototype:phone-layout`, then open `http://my-mac-mini:47610/?variant=gestures`.
+**Source.** Branch `prototype/phone-layout` (throwaway, not for merging). Round 1 (`4b193c0`) compared four layouts: bottom tabs, attention feed, project-first drill-down, gestures. Round 2 (`3790a51`, `fccbd61`) is the merged design the owner approved. Run it with `git switch prototype/phone-layout && npm run prototype:phone-layout`, then open `https://my-mac-mini.tail1234.ts.net:47643/?variant=gestures` (via `tailscale serve`; or `http://100.64.0.1:47610/?variant=gestures`, since the Phone cannot resolve the short name).
 
 ## Decision
 
