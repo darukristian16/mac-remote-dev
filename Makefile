@@ -33,7 +33,7 @@ e2e: build fakes
 # Loopback-only Console with fakes; pair with `cd web && npm run dev` for live reload.
 dev: build fakes
 	./web/e2e/fakes.sh bin/fakeprog .dev/fakes
-	$(BIN) --dev-listen 127.0.0.1:$(DEV_PORT) --dev-device laptop --allow laptop --bin-dir .dev/fakes
+	$(BIN) --dev-listen 127.0.0.1:$(DEV_PORT) --dev-device laptop --allow laptop --bin-dir .dev/fakes --config .dev/config.json
 
 clean:
 	rm -rf bin .dev web/test-results web/playwright-report

@@ -24,7 +24,9 @@ import (
 	"time"
 
 	"github.com/darukristian16/mac-remote-dev/internal/caller"
+	"github.com/darukristian16/mac-remote-dev/internal/config"
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
+	"github.com/darukristian16/mac-remote-dev/internal/projects"
 	"github.com/darukristian16/mac-remote-dev/internal/server"
 )
 
@@ -54,13 +56,20 @@ var Resolver = caller.ResolverFunc(func(r *http.Request) (caller.Device, error) 
 type Options struct {
 	SPA       fs.FS         // default: a tiny index.html plus one asset
 	Heartbeat time.Duration // default: 50ms
+	// Home is the owner's home folder (~); default: a new temporary folder. Pass the same Home and
+	// Config to a second Start to see what survives a restart.
+	Home string
+	// Config is the central config file; default: config.json in a temporary folder outside Home.
+	Config string
 }
 
 // Console is a running in-process Console.
 type Console struct {
-	URL   string
-	Fakes *Fakes
-	srv   *httptest.Server
+	URL    string
+	Fakes  *Fakes
+	Home   string
+	Config string
+	srv    *httptest.Server
 }
 
 // Start runs the handler on an httptest server with every external program replaced by a fake.
@@ -76,13 +85,23 @@ func Start(t testing.TB, o Options) *Console {
 	if o.Heartbeat == 0 {
 		o.Heartbeat = 50 * time.Millisecond
 	}
+	if o.Home == "" {
+		o.Home = t.TempDir()
+	}
+	if o.Config == "" {
+		o.Config = filepath.Join(t.TempDir(), "config.json")
+	}
+	ps, err := projects.New(o.Home, config.Open(o.Config))
+	if err != nil {
+		t.Fatal(err)
+	}
 	h := server.New(server.Config{
 		Resolver: Resolver, Allow: []string{Laptop, Phone}, Programs: fk.Programs(),
-		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat,
+		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat, Projects: ps,
 	})
 	s := httptest.NewServer(h)
 	t.Cleanup(s.Close)
-	return &Console{URL: s.URL, Fakes: fk, srv: s}
+	return &Console{URL: s.URL, Fakes: fk, Home: o.Home, Config: o.Config, srv: s}
 }
 
 // Request sends a request as the given device.
@@ -92,6 +111,28 @@ func (c *Console) Request(t testing.TB, device, method, path string, body io.Rea
 	if err != nil {
 		t.Fatal(err)
 	}
+	if device != NoDevice {
+		req.Header.Set(DeviceHeader, device)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+// Post sends a JSON body as the given device.
+func (c *Console) Post(t testing.TB, device, path string, body any) *http.Response {
+	t.Helper()
+	b, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, c.URL+path, bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
 	if device != NoDevice {
 		req.Header.Set(DeviceHeader, device)
 	}

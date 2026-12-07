@@ -6,10 +6,10 @@
 
 **Status:** ready-for-agent
 
-- [ ] Repos under `~/dev/projects/` appear without configuration; a new repo appears after refresh
-- [ ] Search filters by name; no results shows the empty state
-- [ ] Adding a folder (including `~`) makes it a Project; hiding removes it from the list; both survive a Console restart
-- [ ] The central config is written atomically and is never written inside a Project
-- [ ] API-seam tests cover discovery, add, hide and search against real temporary folders
+- [x] Repos under `~/dev/projects/` appear without configuration; a new repo appears after refresh
+- [x] Search filters by name; no results shows the empty state
+- [x] Adding a folder (including `~`) makes it a Project; hiding removes it from the list; both survive a Console restart
+- [x] The central config is written atomically and is never written inside a Project
+- [x] API-seam tests cover discovery, add, hide and search against real temporary folders
 
 Spec: `.scratch/console/SPEC.md`.

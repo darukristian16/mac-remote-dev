@@ -15,7 +15,7 @@ import (
 
 // Every route the Console serves, page files included.
 var routes = []string{"/", "/index.html", "/assets/app.js", "/projects", "/licenses/OFL.txt",
-	"/api/host", "/api/events", "/api/nope"}
+	"/api/host", "/api/events", "/api/projects", "/api/projects/hide", "/api/projects/show", "/api/nope"}
 
 func TestOnlyLaptopAndPhoneGetIn(t *testing.T) {
 	c := testkit.Start(t, testkit.Options{})

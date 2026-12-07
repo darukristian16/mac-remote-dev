@@ -51,6 +51,8 @@ The script refuses to start the agent while a Console started by hand uses the s
 
 Logs: `~/Library/Logs/Console/console.log`. The agent's state: `launchctl print gui/$(id -u)/io.github.darukristian16.console`.
 
+The Console config, `~/Library/Application Support/Console/config.json` (next to the state folder), holds the owner's choices: added and hidden Projects for now. The Console creates it on the first change and writes it atomically; it is never inside a Project. If it cannot be read, the Console keeps running, says why on the Projects tab and in the log, and never overwrites it: fix or move the file, then restart the agent (`launchctl kickstart -k gui/$(id -u)/io.github.darukristian16.console`).
+
 To remove the agent:
 
 ```sh
@@ -170,6 +172,8 @@ Record the date and the result each time.
 - `launchctl print gui/$(id -u)/io.github.darukristian16.console | grep state` shows `state = running`.
 - `~/Library/Logs/Console/console.log` has a new `serving https://console…` line.
 - The Console opens on the Phone.
+
+**Projects list (on the Phone).** The Projects tab lists every repo in `~/dev/projects`. Search narrows it by name; a name that matches nothing shows "No Project matches …". Add `~/Downloads` (or another folder) and `~`; hide one repo from its Project screen. Rerun `scripts/setup-host.sh` (it restarts the Console when the executable changed): the added folders and the hidden repo are as you left them, and Hidden projects can show the repo again.
 
 | Date | Check | Result |
 |---|---|---|

@@ -1,69 +1,21 @@
 /**
- * The screens of this slice. Root screens of Projects, Services and Files are empty until their
- * slices land; Home has the Host pill, which opens the Host screen (settings and licences for now).
+ * The screens of this slice. Projects live in projects.tsx; the root screens of Services and Files
+ * are empty until their slices land; Home has the Host pill, which opens the Host screen (settings and licences for now).
  */
-import type { ComponentChildren } from 'preact';
 import type { LucideIcon } from 'lucide-preact';
 import { useEffect, useState } from 'preact/hooks';
-import { Boxes, ChevronRight, Folder, FolderGit2, House, Monitor, Moon, Palette, Scale, Sun } from 'lucide-preact';
+import { Boxes, ChevronRight, Folder, House, Monitor, Moon, Palette, Scale, Sun } from 'lucide-preact';
 import { AppBar } from './ui/AppBar';
 import { Icon } from './ui/Icon';
+import { Empty, NavRow, Page, Section } from './ui/Page';
 import { SkeletonRows } from './ui/SkeletonRows';
 import { PilotLight, StatusLabel } from './ui/StatusShape';
-import { UnreachableBanner } from './ui/UnreachableBanner';
 import { Sheet } from './ui/Sheet';
+import { HiddenProjects, ProjectScreen, Projects } from './projects';
 import { getText, hostInfo, link } from './api';
 import { openSheet, push, type Screen } from './nav';
 import { useStore } from './store';
 import { setTheme, theme, type ThemeChoice } from './theme';
-
-/** A screen: app bar, the unreachable banner, then skeleton rows until the Host has answered once. */
-function Page({ bar, children }: { bar: ComponentChildren; children: ComponentChildren }) {
-  const info = useStore(hostInfo);
-  return (
-    <>
-      {bar}
-      <main>
-        <UnreachableBanner />
-        {info ? children : <SkeletonRows />}
-      </main>
-    </>
-  );
-}
-
-function Section({ title, children }: { title?: string; children: ComponentChildren }) {
-  return (
-    <section class="section">
-      {title && <div class="section-head"><h2>{title}</h2></div>}
-      {children}
-    </section>
-  );
-}
-
-function Empty({ icon, title, body }: { icon: LucideIcon; title: string; body: string }) {
-  return (
-    <Section>
-      <div class="card empty">
-        <span class="empty-ic"><Icon of={icon} size="bar" /></span>
-        <h2>{title}</h2>
-        <p>{body}</p>
-      </div>
-    </Section>
-  );
-}
-
-function NavRow({ icon, title, value, onClick }: { icon: LucideIcon; title: string; value?: string; onClick: () => void }) {
-  return (
-    <div class="row">
-      <button type="button" class="row-main" onClick={onClick}>
-        <span class="row-lead"><Icon of={icon} /></span>
-        <span class="row-text"><span class="row-title">{title}</span></span>
-        {value && <span class="row-value">{value}</span>}
-        <Icon of={ChevronRight} class="row-chev" />
-      </button>
-    </div>
-  );
-}
 
 // ---- Home ---------------------------------------------------------------------------------------
 function HostPill() {
@@ -82,14 +34,6 @@ function Home() {
   return (
     <Page bar={<AppBar title="Home" actions={<HostPill />} />}>
       <Empty icon={House} title="Nothing to show yet" body="What needs you, Pinned projects and recent Quick commands will appear here." />
-    </Page>
-  );
-}
-
-function Projects() {
-  return (
-    <Page bar={<AppBar title="Projects" />}>
-      <Empty icon={FolderGit2} title="No Projects listed yet" body="Every repo in ~/dev/projects will be listed here, with its Remote Control." />
     </Page>
   );
 }
@@ -201,6 +145,8 @@ export function renderScreen(s: Screen) {
     case 'host': return <Host />;
     case 'licences': return <Licences />;
     case 'licence': return <Licence id={s.id} />;
+    case 'project': return <ProjectScreen id={s.id} />;
+    case 'hidden': return <HiddenProjects />;
   }
 }
 
