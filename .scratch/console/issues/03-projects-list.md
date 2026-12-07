@@ -4,7 +4,7 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [x] Repos under `~/dev/projects/` appear without configuration; a new repo appears after refresh
 - [x] Search filters by name; no results shows the empty state
