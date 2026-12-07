@@ -4,12 +4,12 @@
 
 **Blocked by:** 02, 03
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 - [ ] Switching on starts Remote Control in a tmux window for the Project with the chosen spawn mode; switching off stops it
 - [ ] States starting, running, stopped and failed are shown with the status shapes and words; failure shows the reason from the process output
 - [ ] "Open in Claude app" is offered while running
 - [ ] Verify first (manual): a Claude session started this way, from the Phone's Claude app, can run `node -v` and `git` in its Bash tool
-- [ ] API-seam tests with fake `tmux` and `claude` cover start, stop, immediate exit with a reason, and spawn mode arguments
+- [x] API-seam tests with fake `tmux` and `claude` cover start, stop, immediate exit with a reason, and spawn mode arguments
 
 Spec: `.scratch/console/SPEC.md`.

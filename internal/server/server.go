@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/darukristian16/mac-remote-dev/internal/caller"
@@ -34,6 +35,41 @@ type Config struct {
 	Heartbeat time.Duration
 	// Projects is the Projects list and its changes, kept in the central config.
 	Projects *projects.Service
+	// Hub tells open event streams that something changed. Optional.
+	Hub *Hub
+}
+
+// Hub fans one "something changed" signal out to every open event stream.
+type Hub struct {
+	mu   sync.Mutex
+	subs map[chan string]struct{}
+}
+
+// NewHub returns a Hub with no listeners.
+func NewHub() *Hub { return &Hub{subs: map[chan string]struct{}{}} }
+
+// Notify tells every stream that topic changed. A stream that is behind keeps one pending notice.
+func (h *Hub) Notify(topic string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for c := range h.subs {
+		select {
+		case c <- topic:
+		default:
+		}
+	}
+}
+
+func (h *Hub) subscribe() (chan string, func()) {
+	c := make(chan string, 8)
+	h.mu.Lock()
+	h.subs[c] = struct{}{}
+	h.mu.Unlock()
+	return c, func() {
+		h.mu.Lock()
+		delete(h.subs, c)
+		h.mu.Unlock()
+	}
 }
 
 // New returns the Console's handler. Every route goes through the caller allow-list.
@@ -49,6 +85,13 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /api/projects", s.changeProjects(func(p *projects.Service, path string) (projects.List, error) { return p.Add(path) }))
 	mux.HandleFunc("POST /api/projects/hide", s.changeProjects(func(p *projects.Service, path string) (projects.List, error) { return p.Hide(path) }))
 	mux.HandleFunc("POST /api/projects/show", s.changeProjects(func(p *projects.Service, path string) (projects.List, error) { return p.Show(path) }))
+	mux.HandleFunc("POST /api/projects/spawn", s.setSpawn)
+	mux.HandleFunc("POST /api/remote-control/start", s.changeProjectsCtx(func(r *http.Request, p *projects.Service, path string) (projects.List, error) {
+		return p.StartRemote(r.Context(), path)
+	}))
+	mux.HandleFunc("POST /api/remote-control/stop", s.changeProjectsCtx(func(r *http.Request, p *projects.Service, path string) (projects.List, error) {
+		return p.StopRemote(r.Context(), path)
+	}))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "No such endpoint: "+r.Method+" "+r.URL.Path)
 	})
@@ -70,8 +113,9 @@ func (s *srv) host(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, HostInfo{Name: s.cfg.HostName, Version: s.cfg.Version, Device: d.Name})
 }
 
-// events is the live stream. For now it says hello (with the heartbeat interval, so the page can tell
-// a silent stream from a dead one) and then pings; later slices add Home and status events.
+// events is the live stream. It says hello (with the heartbeat interval, so the page can tell a
+// silent stream from a dead one), then pings, and sends "projects" when a Project's state changed
+// on the Host, so the page reads the list again.
 func (s *srv) events(w http.ResponseWriter, r *http.Request) {
 	fl, ok := w.(http.Flusher)
 	if !ok {
@@ -96,10 +140,20 @@ func (s *srv) events(w http.ResponseWriter, r *http.Request) {
 	}
 	t := time.NewTicker(s.cfg.Heartbeat)
 	defer t.Stop()
+	var changes chan string
+	if s.cfg.Hub != nil {
+		c, unsubscribe := s.cfg.Hub.subscribe()
+		defer unsubscribe()
+		changes = c
+	}
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case topic := <-changes:
+			if !send(topic, map[string]any{}) {
+				return
+			}
 		case <-t.C:
 			if !send("ping", map[string]any{}) {
 				return
@@ -173,6 +227,11 @@ func (s *srv) listProjects(w http.ResponseWriter, r *http.Request) {
 
 // changeProjects reads {"path": "..."} and applies one change to the Projects list.
 func (s *srv) changeProjects(do func(*projects.Service, string) (projects.List, error)) http.HandlerFunc {
+	return s.changeProjectsCtx(func(_ *http.Request, p *projects.Service, path string) (projects.List, error) { return do(p, path) })
+}
+
+// changeProjectsCtx is changeProjects for a change that needs the request (to run Host programs).
+func (s *srv) changeProjectsCtx(do func(*http.Request, *projects.Service, string) (projects.List, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.cfg.Projects == nil {
 			writeErr(w, http.StatusServiceUnavailable, "Projects are not set up in this Console.")
@@ -185,9 +244,27 @@ func (s *srv) changeProjects(do func(*projects.Service, string) (projects.List, 
 			writeErr(w, http.StatusBadRequest, "The request is not valid JSON: "+err.Error())
 			return
 		}
-		l, err := do(s.cfg.Projects, body.Path)
+		l, err := do(r, s.cfg.Projects, body.Path)
 		writeList(w, l, err)
 	}
+}
+
+// setSpawn reads {"path": "...", "mode": "same-dir" | "worktree"}.
+func (s *srv) setSpawn(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Projects == nil {
+		writeErr(w, http.StatusServiceUnavailable, "Projects are not set up in this Console.")
+		return
+	}
+	var body struct {
+		Path string `json:"path"`
+		Mode string `json:"mode"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "The request is not valid JSON: "+err.Error())
+		return
+	}
+	l, err := s.cfg.Projects.SetSpawn(body.Path, body.Mode)
+	writeList(w, l, err)
 }
 
 func writeList(w http.ResponseWriter, l projects.List, err error) {

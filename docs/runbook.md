@@ -156,12 +156,20 @@ Check from the Host that `console` does not answer it: `curl -m 5 https://consol
 3. The Console in a browser tab: `https://console.tail1234.ts.net`.
 4. Screen Sharing, the emergency way in: a VNC client to `my-mac-mini:5900` with your macOS user and password.
 
-## 9. Later issues
+## 9. Remote Control
+
+The Console runs each Project's Remote Control (`claude remote-control`) in its own window of the tmux session `console`, started with your login shell so Claude sessions get your full environment. Attach to look at one: `tmux attach -t console` (window `rc-<project>`). The Console never answers a question Remote Control asks; it shows it as Failed with what to do. Once per Host, and once per new folder, in a terminal on the Host (at the Host, or Termius from the Phone or Laptop):
+
+1. Log in to Claude Code with a subscription account (`claude`, then `/login`).
+2. Enable Remote Control: `cd` into any Project and run `claude remote-control`. Answer **y** to "Enable Remote Control?" and press Enter at "Spawn mode for this project" (the Console passes its own spawn mode). Wait for "Connected", then Ctrl+C.
+3. A folder you have never opened with Claude must be trusted first: run `claude` in it once and trust it.
+
+## 10. Later issues
 
 - **Menu bar item** (issue 06): its own launch agent, added to the setup script then.
 - **Uninstalling Parsec** (issue 19): once the Console covers the daily jobs. Switch off the prototype's Serve port then: `tailscale serve --https=47643 off`.
 
-## 10. Manual checks
+## 11. Manual checks
 
 Record the date and the result each time.
 
@@ -174,6 +182,8 @@ Record the date and the result each time.
 - The Console opens on the Phone.
 
 **Projects list (on the Phone).** The Projects tab lists every repo in `~/dev/projects`. Search narrows it by name; a name that matches nothing shows "No Project matches …". Add `~/Downloads` (or another folder) and `~`; hide one repo from its Project screen. Rerun `scripts/setup-host.sh` (it restarts the Console when the executable changed): the added folders and the hidden repo are as you left them, and Hidden projects can show the repo again.
+
+**Remote Control (on the Phone).** Switch Remote Control on for a Project from its row: the row shows Starting, then Remote Control on. Open the Project: "Open in Claude app" opens its session in the Claude app. In that session, ask Claude to run `node -v` and `git status` in its Bash tool: both work (the session has your shell's PATH). Switch it off: the row shows Off and `tmux list-windows -t console` no longer lists `rc-<project>`. Choose "A new worktree" with Remote Control off, switch it on, and start a second session from the app: it works in a new worktree. Rerun `scripts/setup-host.sh` after a rebuild while one is on: it is still on afterwards.
 
 | Date | Check | Result |
 |---|---|---|

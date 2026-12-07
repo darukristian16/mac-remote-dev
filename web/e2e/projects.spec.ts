@@ -26,7 +26,10 @@ test('repos are listed on their own, a new one appears after a refresh, and sear
   await tab(page, 'Projects').click();
   await expect(title(page)).toHaveText('Projects');
   await expect(rows(page)).toHaveText(['hariku', 'odoo-dev', 'odoo-pos']);
-  await expect(page.getByText('~/dev/projects/hariku')).toBeVisible();
+  // Each row shows its Remote Control: the status in words and the switch.
+  const hariku = page.locator('main .row', { hasText: 'hariku' });
+  await expect(hariku.getByText('Off')).toBeVisible();
+  await expect(hariku.getByRole('switch', { name: 'Remote Control for hariku' })).toHaveAttribute('aria-checked', 'false');
 
   repos('fresh');
   await page.reload();

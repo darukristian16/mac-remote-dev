@@ -1,21 +1,26 @@
 /**
  * Projects: every repo in ~/dev/projects, plus folders the owner added, minus hidden ones. The list,
- * a Project's screen, the hidden Projects and the sheet that adds a folder.
+ * a Project's screen with its Remote Control, the hidden Projects and the sheet that adds a folder.
  */
-import { useEffect, useState } from 'preact/hooks';
-import { ChevronRight, EyeOff, Folder, FolderGit2, Plus, Search } from 'lucide-preact';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { ExternalLink, EyeOff, Folder, FolderGit2, Plus, Radio, Search } from 'lucide-preact';
 import { AppBar } from './ui/AppBar';
 import { Icon } from './ui/Icon';
 import { Empty, NavRow, Page, Section } from './ui/Page';
 import { FieldError, SearchField, TextField } from './ui/Field';
 import { Sheet } from './ui/Sheet';
 import { SkeletonRows } from './ui/SkeletonRows';
+import { StatusLabel, type Status } from './ui/StatusShape';
+import { Switch } from './ui/Switch';
 import { useHostReachable } from './ui/UnreachableBanner';
-import { ApiError, get, link, post } from './api';
+import { ApiError, get, link, post, projectsChanged } from './api';
 import { back, closeSheet, openSheet, push } from './nav';
 import { Store, useStore } from './store';
 
-export interface Project { id: string; name: string; path: string; added: boolean }
+export type RCState = 'stopped' | 'starting' | 'running' | 'failed';
+export type Spawn = 'same-dir' | 'worktree';
+export interface RemoteControl { state: RCState; reason?: string; url?: string }
+export interface Project { id: string; name: string; path: string; added: boolean; git: boolean; spawn: Spawn; rc: RemoteControl }
 export interface ProjectList { projects: Project[]; hidden: Project[] }
 
 /** The last list the Host sent; kept while the Host is unreachable. */
@@ -44,12 +49,55 @@ function matches(p: Project, q: string): boolean {
   return n === '' || p.name.toLowerCase().includes(n);
 }
 
-/** Reads the list when a screen opens and again when the Host comes back. */
+/** Reads the list when a screen opens, when the Host comes back, and when the Host says it changed. */
 function useProjects(): ProjectList | null {
   const list = useStore(projectList);
   const l = useStore(link);
-  useEffect(() => { if (l === 'online') void loadProjects(); }, [l]);
+  const changed = useStore(projectsChanged);
+  useEffect(() => { if (l === 'online') void loadProjects(); }, [l, changed]);
   return list;
+}
+
+// ---- Remote Control -----------------------------------------------------------------------------
+const RC_SHOWN: Record<RCState, { status: Status; word: string }> = {
+  running: { status: 'running', word: 'Remote Control on' },
+  starting: { status: 'stopped', word: 'Starting' },
+  stopped: { status: 'stopped', word: 'Off' },
+  failed: { status: 'failed', word: 'Failed' },
+};
+
+/** The Remote Control status, its shape pulsing once when it changes while on screen. */
+function RCStatus({ rc }: { rc: RemoteControl }) {
+  const first = useRef(rc.state);
+  const changed = useRef(false);
+  if (rc.state !== first.current) changed.current = true;
+  const { status, word } = RC_SHOWN[rc.state];
+  return <StatusLabel key={rc.state} status={status} word={word} pulse={changed.current} />;
+}
+
+/** Requests under way and their refusals, by Project: the row, the card and the bottom bar share them. */
+const rcBusy = new Store<Record<string, boolean>>({});
+const rcError = new Store<Record<string, string>>({});
+
+/** Starting or stopping one Project's Remote Control: busy while the Host answers, and its refusal. */
+function useRemoteControl(p: Project) {
+  const online = useHostReachable();
+  const busy = !!useStore(rcBusy)[p.id];
+  const err = useStore(rcError)[p.id] ?? '';
+  const on = p.rc.state === 'running' || p.rc.state === 'starting';
+  const set = async (want: boolean) => {
+    rcBusy.update((m) => ({ ...m, [p.id]: true }));
+    rcError.update((m) => ({ ...m, [p.id]: '' }));
+    try {
+      projectList.set(await post<ProjectList>(want ? '/api/remote-control/start' : '/api/remote-control/stop', { path: p.id }));
+    } catch (e) {
+      const reason = reasonOf(e);
+      rcError.update((m) => ({ ...m, [p.id]: reason }));
+    } finally {
+      rcBusy.update((m) => ({ ...m, [p.id]: false }));
+    }
+  };
+  return { on, busy: busy || p.rc.state === 'starting', disabled: !online || busy, err, set };
 }
 
 function reasonOf(e: unknown): string {
@@ -57,16 +105,20 @@ function reasonOf(e: unknown): string {
 }
 
 function ProjectRow({ p }: { p: Project }) {
+  const rc = useRemoteControl(p);
   return (
     <div class="row">
       <button type="button" class="row-main" onClick={() => push({ s: 'project', id: p.id })}>
         <span class="row-lead"><Icon of={p.added ? Folder : FolderGit2} /></span>
         <span class="row-text">
           <span class="row-title ellip">{p.name}</span>
-          <span class="row-meta mono ellip">{p.path}</span>
+          <span class="row-meta"><RCStatus rc={p.rc} /></span>
+          {rc.err && <FieldError reason={rc.err} />}
         </span>
-        <Icon of={ChevronRight} class="row-chev" />
       </button>
+      <span class="row-trail">
+        <Switch on={rc.on} busy={rc.busy} disabled={rc.disabled} label={`Remote Control for ${p.name}`} onChange={rc.set} />
+      </span>
     </div>
   );
 }
@@ -145,7 +197,8 @@ export function ProjectScreen({ id }: { id: string }) {
     try { await change('/api/projects/hide', p.id); back(); } catch (e) { setErr(reasonOf(e)); } finally { setBusy(false); }
   };
   return (
-    <Page bar={<AppBar pushed title={p.name} sub={p.path} />}>
+    <Page bar={<AppBar pushed title={p.name} sub={p.path} />} action={<RemoteControlAction p={p} />}>
+      <RemoteControlCard p={p} />
       <Section>
         <div class="card">
           <div class="kv"><span>Folder</span><span class="mono">{p.path}</span></div>
@@ -163,6 +216,84 @@ export function ProjectScreen({ id }: { id: string }) {
         </Section>
       )}
     </Page>
+  );
+}
+
+const RC_SAYS: Record<RCState, string> = {
+  running: 'Steer it from the Claude app or claude.ai/code.',
+  starting: 'Starting in a tmux window on the Host.',
+  stopped: 'Turn it on to reach this Project from the Claude app.',
+  failed: 'Fix what it says, then turn it on again.',
+};
+
+const SPAWNS: { v: Spawn; label: string }[] = [{ v: 'same-dir', label: 'This folder' }, { v: 'worktree', label: 'A new worktree' }];
+
+function RemoteControlCard({ p }: { p: Project }) {
+  const rc = useRemoteControl(p);
+  const online = useHostReachable();
+  const [spawnBusy, setSpawnBusy] = useState<Spawn | null>(null);
+  const [spawnErr, setSpawnErr] = useState('');
+  const onSpawn = async (mode: Spawn) => {
+    if (mode === p.spawn) return;
+    setSpawnBusy(mode); setSpawnErr('');
+    try {
+      projectList.set(await post<ProjectList>('/api/projects/spawn', { path: p.id, mode }));
+    } catch (e) {
+      setSpawnErr(reasonOf(e));
+    } finally {
+      setSpawnBusy(null);
+    }
+  };
+  const spawnNote = !p.git ? 'A new worktree needs a git repo; this folder is not one.'
+    : rc.on ? 'A change applies the next time Remote Control starts.'
+    : p.spawn === 'worktree' ? 'Each new session gets its own git worktree, so parallel sessions do not collide.'
+    : 'Every session works in this folder.';
+  return (
+    <Section>
+      <div class="card">
+        <div class="kv-control">
+          <div>
+            <h2 class="kv-control-title">Remote Control</h2>
+            <RCStatus rc={p.rc} />
+          </div>
+          <Switch on={rc.on} busy={rc.busy} disabled={rc.disabled} label={`Remote Control for ${p.name}`} onChange={rc.set} />
+        </div>
+        {p.rc.state === 'failed' && p.rc.reason && <FieldError reason={p.rc.reason} />}
+        {rc.err && <FieldError reason={rc.err} />}
+        <p class="meta">{RC_SAYS[p.rc.state]}</p>
+        <div class="divide field-wrap">
+          <span class="field-label" id="spawn-label">New Claude sessions start in</span>
+          <div class="seg" role="group" aria-labelledby="spawn-label">
+            {SPAWNS.map((c) => (
+              <button type="button" key={c.v} aria-pressed={p.spawn === c.v} onClick={() => onSpawn(c.v)}
+                disabled={!online || !!spawnBusy || (c.v === 'worktree' && !p.git)} aria-busy={spawnBusy === c.v || undefined}>
+                {spawnBusy === c.v && <span class="spin spin-sm" aria-hidden="true" />}{c.label}
+              </button>
+            ))}
+          </div>
+          <p class="meta">{spawnNote}</p>
+          {spawnErr && <FieldError reason={spawnErr} />}
+        </div>
+      </div>
+    </Section>
+  );
+}
+
+/** The bottom bar: open the Project's sessions while Remote Control runs, otherwise start it. */
+function RemoteControlAction({ p }: { p: Project }) {
+  const rc = useRemoteControl(p);
+  if (p.rc.state === 'running') {
+    return (
+      <a class="btn btn-primary" href={p.rc.url || 'https://claude.ai/code'} target="_blank" rel="noopener noreferrer">
+        <Icon of={ExternalLink} />Open in Claude app
+      </a>
+    );
+  }
+  const starting = rc.busy;
+  return (
+    <button type="button" class="btn btn-primary" onClick={() => rc.set(true)} disabled={rc.disabled || starting} aria-busy={starting}>
+      {starting ? <><span class="spin" aria-hidden="true" /><span class="sr">Starting Remote Control</span></> : <><Icon of={Radio} />Start Remote Control</>}
+    </button>
   );
 }
 

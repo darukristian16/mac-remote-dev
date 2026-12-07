@@ -10,6 +10,7 @@ package testkit
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -27,6 +28,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/config"
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
+	"github.com/darukristian16/mac-remote-dev/internal/remote"
 	"github.com/darukristian16/mac-remote-dev/internal/server"
 )
 
@@ -61,6 +63,12 @@ type Options struct {
 	Home string
 	// Config is the central config file; default: config.json in a temporary folder outside Home.
 	Config string
+	// Shell is the owner's shell that Remote Control is run with; default /bin/zsh.
+	Shell string
+	// BeforeStart scripts the fakes before the Console first looks at the Host.
+	BeforeStart func(*Fakes)
+	// RCReadyAfter is how long a Remote Control must stay up to count as running; default 150ms.
+	RCReadyAfter time.Duration
 }
 
 // Console is a running in-process Console.
@@ -95,9 +103,26 @@ func Start(t testing.TB, o Options) *Console {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if o.BeforeStart != nil {
+		o.BeforeStart(fk)
+	}
+	if o.Shell == "" {
+		o.Shell = "/bin/zsh"
+	}
+	if o.RCReadyAfter == 0 {
+		o.RCReadyAfter = 150 * time.Millisecond
+	}
+	hub := server.NewHub()
+	rc := remote.New(remote.Options{Programs: fk.Programs(), Shell: o.Shell, Home: ps.Home(), Poll: 20 * time.Millisecond,
+		ReadyAfter: o.RCReadyAfter, OnChange: func() { hub.Notify("projects") }})
+	ps.SetRemote(rc)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { rc.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
 	h := server.New(server.Config{
 		Resolver: Resolver, Allow: []string{Laptop, Phone}, Programs: fk.Programs(),
-		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat, Projects: ps,
+		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat, Projects: ps, Hub: hub,
 	})
 	s := httptest.NewServer(h)
 	t.Cleanup(s.Close)
@@ -216,12 +241,15 @@ func trim(s string) string {
 
 // Rule is one scripted result of a fake program; see cmd/fakeprog.
 type Rule struct {
-	Args    []string `json:"args,omitempty"`
-	Stdout  string   `json:"stdout,omitempty"`
-	Stderr  string   `json:"stderr,omitempty"`
-	Exit    int      `json:"exit,omitempty"`
-	DelayMS int      `json:"delay_ms,omitempty"`
-	Times   int      `json:"times,omitempty"`
+	Args     []string `json:"args,omitempty"`
+	Stdout   string   `json:"stdout,omitempty"`
+	Stderr   string   `json:"stderr,omitempty"`
+	Exit     int      `json:"exit,omitempty"`
+	DelayMS  int      `json:"delay_ms,omitempty"`
+	Times    int      `json:"times,omitempty"`
+	Requires string   `json:"requires,omitempty"` // play only while this flag is set
+	Creates  string   `json:"creates,omitempty"`  // set this flag when played
+	Removes  string   `json:"removes,omitempty"`  // clear this flag when played
 }
 
 // Fakes is a folder holding one fake per external program.
@@ -288,6 +316,14 @@ func (f *Fakes) Script(name string, rules ...Rule) {
 		f.t.Fatal(err)
 	}
 	_ = os.Remove(filepath.Join(f.Dir, name+".uses.json"))
+}
+
+// Flag sets a flag that rules can require (see Rule.Requires), as if a rule had created it.
+func (f *Fakes) Flag(name string) {
+	f.t.Helper()
+	if err := os.WriteFile(filepath.Join(f.Dir, name+".flag"), nil, 0o644); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 // Call is one recorded run of a fake.

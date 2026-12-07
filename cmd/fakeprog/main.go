@@ -9,6 +9,9 @@
 // A rule: {"args":["ps"], "stdout":"...", "stderr":"...", "exit":1, "delay_ms":500, "times":1}
 // "times" limits how often a rule is used (0 = always); the use count is kept in <name>.uses.json,
 // so a script can say "fail once, then succeed".
+// "requires" makes a rule match only while the flag file <dir>/<requires>.flag exists; "creates" and
+// "removes" make or delete such a flag when the rule plays. Flags give a fake a little state, such as
+// a tmux window that exists from new-window until kill-window.
 package main
 
 import (
@@ -23,12 +26,15 @@ import (
 )
 
 type rule struct {
-	Args    []string `json:"args"`
-	Stdout  string   `json:"stdout"`
-	Stderr  string   `json:"stderr"`
-	Exit    int      `json:"exit"`
-	DelayMS int      `json:"delay_ms"`
-	Times   int      `json:"times"`
+	Args     []string `json:"args"`
+	Stdout   string   `json:"stdout"`
+	Stderr   string   `json:"stderr"`
+	Exit     int      `json:"exit"`
+	DelayMS  int      `json:"delay_ms"`
+	Times    int      `json:"times"`
+	Requires string   `json:"requires"`
+	Creates  string   `json:"creates"`
+	Removes  string   `json:"removes"`
 }
 
 func main() {
@@ -90,6 +96,11 @@ func pick(dir, name string, args []string) (rule, bool) {
 		if len(r.Args) > len(args) || !slices.Equal(r.Args, args[:len(r.Args)]) {
 			continue
 		}
+		if r.Requires != "" {
+			if _, err := os.Stat(filepath.Join(dir, r.Requires+".flag")); err != nil {
+				continue
+			}
+		}
 		key := strconv.Itoa(i)
 		if r.Times > 0 && uses[key] >= r.Times {
 			continue
@@ -97,6 +108,12 @@ func pick(dir, name string, args []string) (rule, bool) {
 		uses[key]++
 		b, _ := json.Marshal(uses)
 		_ = os.WriteFile(usesPath, b, 0o644)
+		if r.Creates != "" {
+			_ = os.WriteFile(filepath.Join(dir, r.Creates+".flag"), nil, 0o644)
+		}
+		if r.Removes != "" {
+			_ = os.Remove(filepath.Join(dir, r.Removes+".flag"))
+		}
 		return r, true
 	}
 	return rule{}, false

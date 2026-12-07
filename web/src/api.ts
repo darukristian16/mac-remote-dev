@@ -15,6 +15,8 @@ export const link = new Store<Link>('connecting');
 /** When the Host last answered (ms since epoch), or 0. */
 export const lastSeen = new Store<number>(0);
 export const hostInfo = new Store<HostInfo | null>(null);
+/** Counts the stream's "projects" events: a Project's state changed on the Host, read the list again. */
+export const projectsChanged = new Store<number>(0);
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -97,6 +99,7 @@ export function connect() {
     if (!hostInfo.value) void loadHost();
   });
   es.addEventListener('ping', () => { seen(); arm(); });
+  es.addEventListener('projects', () => { seen(); arm(); projectsChanged.update((n) => n + 1); });
   es.onerror = () => {
     lost();
     // The browser retries on its own while CONNECTING; a CLOSED stream (e.g. a 403 or 5xx) needs us.

@@ -11,16 +11,21 @@ import { UnreachableBanner } from './UnreachableBanner';
 import { hostInfo } from '../api';
 import { useStore } from '../store';
 
-/** A screen: app bar, the unreachable banner, then skeleton rows until the Host has answered once. */
-export function Page({ bar, children }: { bar: ComponentChildren; children: ComponentChildren }) {
+/**
+ * A screen: app bar, the unreachable banner, then skeleton rows until the Host has answered once.
+ * `action` is the screen's main action, in the bottom bar above the tabs (DESIGN.md: thumb first).
+ */
+export function Page({ bar, action, children }: { bar: ComponentChildren; action?: ComponentChildren; children: ComponentChildren }) {
   const info = useStore(hostInfo);
+  const withAction = !!(info && action);
   return (
     <>
       {bar}
-      <main>
+      <main class={withAction ? 'has-action' : undefined}>
         <UnreachableBanner />
         {info ? children : <SkeletonRows />}
       </main>
+      {withAction && <div class="actionbar">{action}</div>}
     </>
   );
 }
