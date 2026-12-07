@@ -1,0 +1,59 @@
+# Mac Remote Dev
+
+Turning an always-on Mac mini (the **Host**) into the one place where development happens, reached from a Windows **Laptop** and an Android **Phone** over [Tailscale](https://tailscale.com), without streaming a remote desktop.
+
+Most of the job is done by tools that already exist: Claude Code Remote Control for Claude sessions, VS Code Remote-SSH on the Laptop, and Termius with mosh and tmux on the Phone. The one piece built here is the **Console**: a small Go executable on the Host that joins the tailnet as its own device and serves a phone-first web app for Projects, Services, files, git, Quick commands and Host health.
+
+Status: early. The first slice is the bare Console: the app shell, the access check and the test seams. See `.scratch/console/issues/` for the plan.
+
+## Read first
+
+- `GLOSSARY.md`: the words used everywhere (Host, Project, Service, Preview, …)
+- `docs/adr/`: the decisions and why
+- `docs/design/DESIGN.md`: how the Console looks and moves
+- `.scratch/console/SPEC.md`: the Console v1 spec
+
+## Build
+
+Tools come from `mise.toml` (Go and Node):
+
+```sh
+mise install
+make            # builds the page (web/) and embeds it in bin/console
+make test       # go vet, Go tests, TypeScript typecheck
+make e2e        # Playwright against the built executable, with fake Host programs
+```
+
+## Run
+
+On the Host, joined to your tailnet as the device `console`:
+
+```sh
+bin/console \
+  --state-dir "$HOME/Library/Application Support/Console/tsnet" \
+  --allow my-laptop,my-phone
+```
+
+`--allow` lists the tailnet machine names that may use the Console; every other device gets 403. On first start, approve the login URL it prints (or set `TS_AUTHKEY`). Then open `https://console.<your-tailnet>.ts.net`.
+
+For development, a loopback-only mode skips Tailscale and runs every external program from a folder of fakes:
+
+```sh
+make dev                    # Console on http://127.0.0.1:47700
+cd web && npm run dev       # live-reloading page that proxies the API to it
+```
+
+## Layout
+
+| Path | What |
+|---|---|
+| `cmd/console` | the executable (tsnet or loopback dev mode) |
+| `internal/server` | HTTP handler: JSON API, server-sent events, the embedded page |
+| `internal/caller` | which device sent a request, and the allow-list |
+| `internal/hostprog` | the one seam to the Host's programs (docker, tmux, claude, launchctl, tailscale, git) |
+| `internal/testkit`, `cmd/fakeprog` | in-process test harness and fake programs that record arguments and play scripts |
+| `web/` | the TypeScript single-page app (Preact, Vite) and its Playwright tests |
+
+## Licence
+
+MIT, see `LICENSE`. The bundled IBM Plex fonts are under the SIL Open Font License 1.1 and the Lucide icons under the ISC License; both texts ship in `web/public/licenses/` and are served by the Console at `/licenses/`.
