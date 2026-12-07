@@ -135,7 +135,7 @@ func TestSlowFakeIsStoppedByContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, err := fk.Programs().Run(ctx, "", hostprog.Claude, "remote-control")
+	_, err := fk.Programs().Run(ctx, "", hostprog.Claude, "--version")
 	if err == nil || time.Since(start) > 3*time.Second {
 		t.Fatalf("err %v after %s", err, time.Since(start))
 	}

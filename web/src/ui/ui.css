@@ -30,25 +30,10 @@ button:disabled { cursor: not-allowed; }
 }
 .btn-primary { background: var(--accent); color: var(--accent-ink); }
 .btn-block { display: flex; width: 100%; }
+/* red only inside a confirmation sheet, never as the first tap (DESIGN.md); the on-colour ink is the accent's, dark on dark and white on light */
+.btn-danger { background: var(--bad); color: var(--accent-ink); }
 .btn:disabled { opacity: 0.45; }
 .btn:active:not(:disabled) { transform: scale(0.98); }
-/* switch: 52×32, its hit area grown to 76×56 */
-.switch {
-  position: relative; flex: none; width: var(--switch-w); height: var(--switch-h); padding: 0; margin: 0;
-  border: none; border-radius: var(--r-pill); background: var(--ctl-off); transition: background var(--dur-press) var(--ease-enter);
-}
-.switch::before { content: ""; position: absolute; inset: calc(-1 * var(--s-3)); }
-.switch::after {
-  content: ""; position: absolute; top: var(--s-1); left: var(--s-1); width: var(--s-6); height: var(--s-6); border-radius: 50%;
-  background: var(--switch-thumb); transition: transform var(--dur-press) var(--ease-enter);
-}
-.switch[aria-checked="true"] { background: var(--accent); }
-.switch[aria-checked="true"]::after { background: var(--accent-ink); transform: translateX(var(--s-5)); }
-.switch:disabled { opacity: 0.45; }
-/* busy: the spinner sits in the thumb */
-.switch > .spin { position: absolute; z-index: 1; top: calc(var(--s-1) + (var(--s-6) - var(--spin-sm)) / 2); left: calc(var(--s-1) + (var(--s-6) - var(--spin-sm)) / 2); color: var(--ctl-off); }
-/* moved with left, not transform: the spin animation owns transform */
-.switch[aria-checked="true"] > .spin { color: var(--accent); left: calc(var(--s-1) + var(--s-5) + (var(--s-6) - var(--spin-sm)) / 2); }
 .iconbtn {
   width: var(--target); height: var(--target); flex: none; display: inline-grid; place-items: center;
   border: none; border-radius: 50%; background: none; color: var(--text-2);
@@ -121,10 +106,6 @@ button.row-main:active { background: var(--surface-2); }
 .kv > :first-child { color: var(--text-2); }
 .kv > :last-child { font-weight: 600; min-width: 0; text-align: right; overflow-wrap: anywhere; }
 .kv > .mono { font: var(--t-code); }
-/* a setting: its name and state at the left, its control at the right */
-.kv-control { display: flex; justify-content: space-between; align-items: center; gap: var(--s-3); min-height: var(--target); }
-.kv-control-title { margin: 0; font: var(--t-row); }
-.kv-control .status-label { font: var(--t-meta); }
 .divide { border-top: 1px solid var(--line); padding-top: var(--s-3); }
 .card > p { margin: 0; }
 
@@ -134,6 +115,17 @@ button.row-main:active { background: var(--surface-2); }
 .empty p { margin: 0; max-width: 300px; font: var(--t-body); color: var(--text-2); }
 
 .prose { margin: 0; padding: var(--s-4); background: var(--surface); border-radius: var(--r-md); font: var(--t-log); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* a live terminal: its screen's content area is exactly the space between the app bar and the tab bar
+   (1px: the pushed app bar's bottom border, written as 1px there); the terminal takes what the banner
+   and section margin leave */
+main:has(.term) {
+  display: flex; flex-direction: column;
+  height: calc(100dvh - var(--row) - 1px - var(--tabbar) - var(--s-6) - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+}
+.term-fill, .term-fill > .section { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.term { flex: 1; min-height: 0; padding: var(--s-2); background: var(--surface); border-radius: var(--r-md); overflow: hidden; }
+.term .xterm { height: 100%; }
 
 /* segmented control */
 .seg { display: flex; gap: var(--s-1); padding: var(--s-1); border-radius: var(--r-md); background: var(--surface-2); }
@@ -254,6 +246,7 @@ main.has-action { padding-bottom: calc(var(--target) + 2 * var(--s-3)); }
   .tab-ind { width: 32px; }
     .wordmark { display: flex; align-items: center; gap: var(--s-3); min-height: 44px; padding: 0 var(--s-2) var(--s-3); font: 600 17px var(--mono); color: var(--text); }
   /* the button is as wide as the centred content and centred the same way, scrollbar or not */
+  main:has(.term) { height: calc(100dvh - var(--row) - 1px - var(--s-8)); }
   .actionbar { left: var(--rail); bottom: 0; justify-content: center; padding: var(--s-4) var(--gutter); }
   .actionbar > .btn { flex: 0 1 calc(var(--content-max) - 2 * var(--gutter)); }
   .backdrop { align-items: center; justify-content: center; }

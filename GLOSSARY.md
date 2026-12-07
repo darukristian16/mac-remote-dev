@@ -59,7 +59,7 @@ _Avoid_: shortcut, script, macro
 ### Kinds of work
 
 **Claude session**:
-One Claude Code conversation on the Host, tied to a Project, that the owner steers. It runs as the real `claude` CLI; the Console runs it in a window of its tmux session, or sees it through hooks when it was started elsewhere (Ghostty, Termius). A Project can have several.
+One Claude Code conversation on the Host, tied to a Project, that the owner steers. It runs as the real `claude` CLI; the Console runs it in a tmux session of its own, or sees it through hooks when it was started elsewhere (Ghostty, Termius). A Project can have several.
 _Avoid_: agent, chat, task, job
 
 **Session status**:

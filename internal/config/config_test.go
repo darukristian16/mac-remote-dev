@@ -57,26 +57,19 @@ func TestNewerVersionIsRefused(t *testing.T) {
 	}
 }
 
-func TestVersion1FileIsReadAndSpawnIsKept(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "config.json")
-	os.WriteFile(p, []byte(`{"version":1,"projects":{"added":["/a"],"hidden":[]}}`), 0o600)
-	s := Open(p)
-	if _, err := s.Update(func(f *File) error {
-		if f.Projects.Spawn == nil {
-			f.Projects.Spawn = map[string]string{}
+func TestOlderFilesAreRead(t *testing.T) {
+	for _, old := range []string{
+		`{"version":1,"projects":{"added":["/a"],"hidden":[]}}`,
+		`{"version":2,"projects":{"added":["/a"],"hidden":[],"spawn":{"/a":"worktree"}}}`, // Remote Control's spawn mode, no longer read
+	} {
+		p := filepath.Join(t.TempDir(), "config.json")
+		os.WriteFile(p, []byte(old), 0o600)
+		if _, err := Open(p).Update(func(f *File) error { return nil }); err != nil {
+			t.Fatal(err)
 		}
-		f.Projects.Spawn["/a"] = "worktree"
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	f, err := Open(p).Get()
-	if err != nil || f.Version != 2 || f.Projects.Spawn["/a"] != "worktree" || f.Projects.Added[0] != "/a" {
-		t.Fatalf("reopened: %+v, %v", f, err)
-	}
-	g, _ := s.Get()
-	g.Projects.Spawn["/a"] = "changed"
-	if h, _ := s.Get(); h.Projects.Spawn["/a"] != "worktree" {
-		t.Fatal("Get exposed the stored map")
+		f, err := Open(p).Get()
+		if err != nil || f.Version != 2 || len(f.Projects.Added) != 1 || f.Projects.Added[0] != "/a" {
+			t.Fatalf("%s reopened: %+v, %v", old, f, err)
+		}
 	}
 }

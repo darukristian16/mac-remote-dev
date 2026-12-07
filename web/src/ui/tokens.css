@@ -39,7 +39,6 @@
   --row: 64px;
   --target: 48px;
   --spin-sm: 12px;
-  --switch-w: 52px; --switch-h: 32px; --switch-thumb: #ffffff; /* the off thumb, as the approved prototype draws it */
 
   /* Shape */
   --r-sm: 12px; --r-md: 16px; --r-lg: 22px; --r-pill: 999px;

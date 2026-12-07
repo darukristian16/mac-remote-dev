@@ -26,10 +26,9 @@ test('repos are listed on their own, a new one appears after a refresh, and sear
   await tab(page, 'Projects').click();
   await expect(title(page)).toHaveText('Projects');
   await expect(rows(page)).toHaveText(['hariku', 'odoo-dev', 'odoo-pos']);
-  // Each row shows its Remote Control: the status in words and the switch.
+  // With no Claude session running, a row shows its folder.
   const hariku = page.locator('main .row', { hasText: 'hariku' });
-  await expect(hariku.getByText('Off')).toBeVisible();
-  await expect(hariku.getByRole('switch', { name: 'Remote Control for hariku' })).toHaveAttribute('aria-checked', 'false');
+  await expect(hariku.locator('.row-meta')).toHaveText('~/dev/projects/hariku');
 
   repos('fresh');
   await page.reload();

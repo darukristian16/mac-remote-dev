@@ -1,5 +1,5 @@
 // Package config is the Console's one central config file on the Host: added and hidden Projects
-// and spawn modes now, and Pinned projects, dev servers and Quick commands as later slices add them.
+// now, and Pinned projects, dev servers and Quick commands as later slices add them.
 // It lives outside every Project (by default next to the tsnet state) and is written atomically:
 // a reader sees the old file or the new one, never half of either.
 package config
@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,15 +28,13 @@ type File struct {
 type Projects struct {
 	Added  []string `json:"added"`
 	Hidden []string `json:"hidden"`
-	// Spawn is where a Project's new Claude sessions start: "worktree" is stored, "same-dir" (the
-	// default) is not. Added in version 2.
-	Spawn map[string]string `json:"spawn"`
+	// Version 2 also held "spawn" (Remote Control's spawn mode per Project); it is no longer read,
+	// since a Claude session's folder or worktree is chosen when it starts.
 }
 
 func (f File) clone() File {
 	f.Projects.Added = slices.Clone(f.Projects.Added)
 	f.Projects.Hidden = slices.Clone(f.Projects.Hidden)
-	f.Projects.Spawn = maps.Clone(f.Projects.Spawn)
 	return f
 }
 
@@ -118,9 +115,6 @@ func writeAtomic(path string, f File) error {
 	}
 	if f.Projects.Hidden == nil {
 		f.Projects.Hidden = []string{}
-	}
-	if f.Projects.Spawn == nil {
-		f.Projects.Spawn = map[string]string{}
 	}
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {

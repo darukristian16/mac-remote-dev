@@ -14,9 +14,9 @@ export const TABS: Tab[] = ['home', 'projects', 'services', 'files'];
 export type Screen =
   | { s: 'home' } | { s: 'projects' } | { s: 'services' } | { s: 'files' }
   | { s: 'host' } | { s: 'licences' } | { s: 'licence'; id: string }
-  | { s: 'project'; id: string } | { s: 'hidden' };
+  | { s: 'project'; id: string } | { s: 'hidden' } | { s: 'session'; id: string };
 
-export type Sheet = { s: 'appearance' } | { s: 'addProject' };
+export type Sheet = { s: 'appearance' } | { s: 'addProject' } | { s: 'newSession'; path: string } | { s: 'endSession'; id: string };
 
 export interface NavState {
   tab: Tab;

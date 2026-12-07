@@ -31,7 +31,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/config"
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
-	"github.com/darukristian16/mac-remote-dev/internal/remote"
+	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 	"github.com/darukristian16/mac-remote-dev/internal/server"
 	"github.com/darukristian16/mac-remote-dev/web"
 )
@@ -85,18 +85,17 @@ func main() {
 	defer stop()
 
 	// launchd gives the Console no locale. tmux then prints tabs and non-ASCII as "_", and the
-	// windows the Console starts (and the Claude sessions in them) would not be UTF-8. The owner's
+	// tmux sessions the Console starts (and the Claude sessions in them) would not be UTF-8. The owner's
 	// terminal sets one; set the character type the same way, without choosing a language.
 	if os.Getenv("LC_ALL") == "" && os.Getenv("LC_CTYPE") == "" && os.Getenv("LANG") == "" {
 		os.Setenv("LC_CTYPE", "UTF-8")
 	}
 
-	// Remote Control servers run in tmux windows that outlive the Console; a restarted Console
-	// takes over the ones still running.
+	// Claude sessions run in tmux sessions that outlive the Console; a restarted Console takes over
+	// the ones still running (ADR 0006).
 	cfg.Hub = server.NewHub()
-	rc := remote.New(remote.Options{Programs: progs, Home: cfg.Projects.Home(), OnChange: func() { cfg.Hub.Notify("projects") }})
-	cfg.Projects.SetRemote(rc)
-	go rc.Run(ctx)
+	cfg.Sessions = sessions.New(sessions.Options{Programs: progs, OnChange: func() { cfg.Hub.Notify("sessions") }})
+	go cfg.Sessions.Run(ctx)
 
 	if *devListen != "" {
 		if err := runDev(ctx, cfg, *devListen, *devDevice); err != nil {

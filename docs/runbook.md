@@ -156,13 +156,13 @@ Check from the Host that `console` does not answer it: `curl -m 5 https://consol
 3. The Console in a browser tab: `https://console.tail1234.ts.net`.
 4. Screen Sharing, the emergency way in: a VNC client to `my-mac-mini:5900` with your macOS user and password.
 
-## 9. Remote Control
+## 9. Claude sessions
 
-The Console runs each Project's Remote Control (`claude remote-control`) in its own window of the tmux session `console`, started with your login shell so Claude sessions get your full environment. Attach to look at one: `tmux attach -t console` (window `rc-<project>`). The Console never answers a question Remote Control asks; it shows it as Failed with what to do. Once per Host, and once per new folder, in a terminal on the Host (at the Host, or Termius from the Phone or Laptop):
+The Console runs each Claude session as the real `claude` in a tmux session of its own, `cs-<first 8 characters of its id>`, started with your login shell so Claude gets your full environment (ADR 0006). Remote Control is not used, so no copy of the transcript is kept for claude.ai. List them with `tmux ls`; attach to one from any terminal with `tmux attach -t cs-…` (the Phone, the Laptop and the terminal all see the same screen). Quitting Claude closes its tmux session; there is no shell behind it. Once per Host, in a terminal on the Host (at the Host, or Termius from the Phone or Laptop):
 
 1. Log in to Claude Code with a subscription account (`claude`, then `/login`).
-2. Enable Remote Control: `cd` into any Project and run `claude remote-control`. Answer **y** to "Enable Remote Control?" and press Enter at "Spawn mode for this project" (the Console passes its own spawn mode). Wait for "Connected", then Ctrl+C.
-3. A folder you have never opened with Claude must be trusted first: run `claude` in it once and trust it.
+2. Turn off "Help improve Claude" at https://claude.ai/settings/data-privacy-controls, so your sessions are kept 30 days on Anthropic's side and not used for training. Prompts and code still go to Anthropic's API: that is where the model runs.
+3. A folder you have never opened with Claude asks whether you trust it. The Console shows that question on the Terminal screen; answer it there.
 
 ## 10. Later issues
 
@@ -183,7 +183,7 @@ Record the date and the result each time.
 
 **Projects list (on the Phone).** The Projects tab lists every repo in `~/dev/projects`. Search narrows it by name; a name that matches nothing shows "No Project matches …". Add `~/Downloads` (or another folder) and `~`; hide one repo from its Project screen. Rerun `scripts/setup-host.sh` (it restarts the Console when the executable changed): the added folders and the hidden repo are as you left them, and Hidden projects can show the repo again.
 
-**Remote Control (on the Phone).** Switch Remote Control on for a Project from its row: the row shows Starting, then Remote Control on. Open the Project: "Open in Claude app" opens its session in the Claude app. In that session, ask Claude to run `node -v` and `git status` in its Bash tool: both work (the session has your shell's PATH). Switch it off: the row shows Off and `tmux list-windows -t console` no longer lists `rc-<project>`. Choose "A new worktree" with Remote Control off, switch it on, and start a second session from the app: it works in a new worktree. Rerun `scripts/setup-host.sh` after a rebuild while one is on: it is still on afterwards.
+**Claude sessions (on the Phone).** Open a Project and tap New session, This folder, Start: the Terminal screen shows Claude. Ask Claude to run `node -v` and `git status` in its Bash tool: both work (the session has your shell's PATH). Go Back: the Project lists the session as Running and the Projects row says "1 session". On the Host, `tmux ls` lists `cs-…`. Start a second one in "A new worktree": Claude works in a new git worktree. End one from its row (confirm in the sheet): it leaves the list and `tmux ls`. Rerun `scripts/setup-host.sh` after a rebuild while a session runs: the session is still listed and its Terminal screen still works.
 
 | Date | Check | Result |
 |---|---|---|

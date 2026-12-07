@@ -1,0 +1,440 @@
+// Package sessions supervises the Claude sessions the Console starts (ADR 0006). Each one is the real
+// `claude` CLI in a tmux session of its own, named cs-<first 8 of its id>, started with the owner's
+// interactive login shell so Claude's tools get the owner's full environment (PATH, mise, node)
+// rather than launchd's short one. A tmux session per Claude session, not a window in a shared one,
+// lets the Phone, the Laptop and a terminal on the Host each look at a different Claude session, and
+// lets every client of one see exactly that one; `tmux attach -t cs-…` reaches it from Termius.
+//
+// The Console passes Claude its session id (--session-id), so the id the page shows is the one Claude
+// writes in its transcript and sends to hooks. The tmux session is tagged with that id and the Project,
+// which is how a restarted Console finds the sessions it started. Quitting Claude ends its tmux
+// session: the pane runs `exec claude`, so there is never a bare shell behind it (ADR 0003 amendment).
+package sessions
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
+)
+
+// Session is one Claude session the Console started.
+type Session struct {
+	// ID is Claude's session id (a UUID).
+	ID string `json:"id"`
+	// Project is the Project's canonical path, where the session was started.
+	Project string `json:"project"`
+	// Worktree is the name of the git worktree Claude created for it; empty for the Project's folder.
+	Worktree string `json:"worktree,omitempty"`
+	// Started is when the session started.
+	Started time.Time `json:"started"`
+	// Tmux is the tmux session to attach to.
+	Tmux string `json:"tmux"`
+}
+
+// Tmux session options that tag a Console session.
+const (
+	tagID       = "@console-session"
+	tagProject  = "@console-project"
+	tagWorktree = "@console-worktree"
+)
+
+// Prefix starts the name of every tmux session the Console starts for Claude.
+const Prefix = "cs-"
+
+// hostTimeout bounds one start or end on the Host.
+const hostTimeout = 15 * time.Second
+
+// Env is added to every Claude session the Console starts: no usage metrics, error reports, feedback
+// or surveys go to Anthropic (data-usage docs). Not CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, which
+// also turns off feature flags.
+var Env = []string{
+	"DISABLE_TELEMETRY=1",
+	"DISABLE_ERROR_REPORTING=1",
+	"DISABLE_FEEDBACK_COMMAND=1",
+	"CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1",
+}
+
+// Options configures a Supervisor.
+type Options struct {
+	Programs hostprog.Programs
+	// Shell is the owner's login shell, run with -i -l. Default: $SHELL, else /bin/zsh.
+	Shell string
+	// Poll is how often the tmux sessions are read. Default 1s.
+	Poll time.Duration
+	// StartCheck is how long a new session must stay up for Start to report success; one that ends
+	// sooner failed to start, and its last lines are the reason. Default 1.5s.
+	StartCheck time.Duration
+	// EndWait is how long End waits for Claude to exit before closing its tmux session. Default 3s.
+	EndWait time.Duration
+	// OnChange is called (without locks held) after the list changed.
+	OnChange func()
+}
+
+// Supervisor starts, ends and watches Claude sessions.
+type Supervisor struct {
+	o        Options
+	mu       sync.Mutex
+	sessions map[string]*Session // by id
+	starting map[string]bool     // ids whose Start has not returned: Start alone judges them
+	changed  bool
+}
+
+// New returns a Supervisor. Call Run to watch the sessions.
+func New(o Options) *Supervisor {
+	if o.Shell == "" {
+		o.Shell = os.Getenv("SHELL")
+	}
+	if o.Shell == "" {
+		o.Shell = "/bin/zsh"
+	}
+	if o.Poll <= 0 {
+		o.Poll = time.Second
+	}
+	if o.StartCheck <= 0 {
+		o.StartCheck = 1500 * time.Millisecond
+	}
+	if o.EndWait <= 0 {
+		o.EndWait = 3 * time.Second
+	}
+	return &Supervisor{o: o, sessions: map[string]*Session{}, starting: map[string]bool{}}
+}
+
+// List returns every running session, oldest first.
+func (s *Supervisor) List() []Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Session, 0, len(s.sessions))
+	for _, x := range s.sessions {
+		out = append(out, *x)
+	}
+	slices.SortFunc(out, func(a, b Session) int {
+		if c := a.Started.Compare(b.Started); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
+// Get returns one running session.
+func (s *Supervisor) Get(id string) (Session, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	x, ok := s.sessions[id]
+	if !ok {
+		return Session{}, false
+	}
+	return *x, true
+}
+
+// Run reads the tmux sessions until ctx ends: it adopts the ones an earlier Console started and drops
+// the ones that ended.
+func (s *Supervisor) Run(ctx context.Context) {
+	t := time.NewTicker(s.o.Poll)
+	defer t.Stop()
+	for {
+		s.Sync(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// Sync reads the tmux sessions once.
+func (s *Supervisor) Sync(ctx context.Context) {
+	found, ok := s.read(ctx)
+	if !ok {
+		return // tmux could not run: keep what we know
+	}
+	var dead []string
+	s.mu.Lock()
+	live := map[string]bool{}
+	for _, f := range found {
+		if s.starting[f.s.ID] {
+			live[f.s.ID] = true
+			continue
+		}
+		if f.dead {
+			dead = append(dead, f.s.Tmux)
+			continue
+		}
+		live[f.s.ID] = true
+		if _, ok := s.sessions[f.s.ID]; !ok {
+			x := f.s
+			s.sessions[x.ID] = &x
+			s.changed = true
+		}
+	}
+	for id := range s.sessions {
+		if !live[id] && !s.starting[id] {
+			delete(s.sessions, id)
+			s.changed = true
+		}
+	}
+	changed := s.takeChanged()
+	s.mu.Unlock()
+	for _, name := range dead {
+		_, _ = s.tmux(ctx, "kill-session", "-t", "="+name)
+	}
+	if changed {
+		s.notify()
+	}
+}
+
+// Start starts a Claude session in the Project folder dir, in a new git worktree if worktree is set.
+// It returns once the session has stayed up for StartCheck, or the reason it ended sooner.
+func (s *Supervisor) Start(ctx context.Context, project string, worktree bool) (Session, error) {
+	// Once begun, a start is finished even if the request goes away; otherwise tmux may hold a session
+	// the Console does not know about.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostTimeout)
+	defer cancel()
+	id, err := newID()
+	if err != nil {
+		return Session{}, err
+	}
+	x := Session{ID: id, Project: project, Started: time.Now().UTC().Truncate(time.Second), Tmux: Prefix + id[:8]}
+	if worktree {
+		x.Worktree = "console-" + id[:8]
+	}
+	s.mu.Lock()
+	s.starting[id] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.starting, id)
+		s.mu.Unlock()
+	}()
+	// The session starts on a placeholder so it can be set to stay after its process exits before the
+	// real process runs: an immediate exit then still leaves its output to read.
+	if _, err := s.tmux(ctx, "new-session", "-d", "-s", x.Tmux, "-c", project, "-x", "120", "-y", "40", "sleep 3600"); err != nil {
+		return Session{}, err
+	}
+	claude := "exec env " + strings.Join(Env, " ") + " " + shellQuote(s.o.Programs[hostprog.Claude]) + " --session-id " + id
+	if worktree {
+		claude += " --worktree " + x.Worktree
+	}
+	for _, args := range [][]string{
+		{"set-option", "-t", x.Tmux, tagID, id},
+		{"set-option", "-t", x.Tmux, tagProject, project},
+		{"set-option", "-t", x.Tmux, tagWorktree, x.Worktree},
+		{"set-option", "-t", x.Tmux, "status", "off"},
+		{"set-option", "-w", "-t", x.Tmux + ":", "remain-on-exit", "on"},
+		{"respawn-pane", "-k", "-t", x.Tmux + ":", "-c", project, s.o.Shell, "-i", "-l", "-c", claude},
+	} {
+		if _, err := s.tmux(ctx, args...); err != nil {
+			_, _ = s.tmux(ctx, "kill-session", "-t", "="+x.Tmux)
+			return Session{}, err
+		}
+	}
+	s.mu.Lock()
+	s.sessions[id] = &x
+	s.changed = true
+	changed := s.takeChanged()
+	s.mu.Unlock()
+	if changed {
+		s.notify()
+	}
+
+	select {
+	case <-time.After(s.o.StartCheck):
+	case <-ctx.Done():
+		return x, nil
+	}
+	if dead, code := s.paneDead(ctx, x.Tmux); dead {
+		screen := s.capture(ctx, x.Tmux)
+		_, _ = s.tmux(ctx, "kill-session", "-t", "="+x.Tmux)
+		s.drop(id)
+		return Session{}, errors.New(exitReason(screen, code))
+	}
+	return x, nil
+}
+
+// End asks Claude to exit, then closes its tmux session if it is still there after EndWait.
+// Ending a session that is already gone is not an error.
+func (s *Supervisor) End(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostTimeout)
+	defer cancel()
+	x, ok := s.Get(id)
+	if !ok {
+		return nil
+	}
+	// Escape interrupts whatever Claude is doing; /exit then quits it, which saves the session.
+	_, _ = s.tmux(ctx, "send-keys", "-t", x.Tmux+":", "Escape")
+	_, _ = s.tmux(ctx, "send-keys", "-t", x.Tmux+":", "-l", "/exit")
+	_, _ = s.tmux(ctx, "send-keys", "-t", x.Tmux+":", "Enter")
+	deadline := time.Now().Add(s.o.EndWait)
+	for time.Now().Before(deadline) {
+		if dead, _ := s.paneDead(ctx, x.Tmux); dead || !s.exists(ctx, x.Tmux) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if s.exists(ctx, x.Tmux) {
+		if _, err := s.tmux(ctx, "kill-session", "-t", "="+x.Tmux); err != nil && s.exists(ctx, x.Tmux) {
+			return err
+		}
+	}
+	s.drop(id)
+	return nil
+}
+
+// ---- internals ----------------------------------------------------------------------------------
+
+func (s *Supervisor) notify() {
+	if s.o.OnChange != nil {
+		s.o.OnChange()
+	}
+}
+
+func (s *Supervisor) takeChanged() bool {
+	c := s.changed
+	s.changed = false
+	return c
+}
+
+func (s *Supervisor) drop(id string) {
+	s.mu.Lock()
+	_, ok := s.sessions[id]
+	delete(s.sessions, id)
+	s.mu.Unlock()
+	if ok {
+		s.notify()
+	}
+}
+
+type found struct {
+	s    Session
+	dead bool
+}
+
+// read lists the tmux sessions the Console started. No tmux server is no sessions.
+func (s *Supervisor) read(ctx context.Context) ([]found, bool) {
+	res, err := s.o.Programs.Run(ctx, "", hostprog.Tmux, "-u", "list-sessions", "-F",
+		"#{session_name}\t#{"+tagID+"}\t#{"+tagProject+"}\t#{"+tagWorktree+"}\t#{session_created}\t#{pane_dead}")
+	if err != nil {
+		return nil, false
+	}
+	if res.ExitCode != 0 {
+		// "no server running" or "no sessions": nothing is running. Anything else: keep what we know.
+		msg := string(res.Stderr)
+		return nil, strings.Contains(msg, "no server running") || strings.Contains(msg, "no sessions") ||
+			strings.Contains(msg, "error connecting")
+	}
+	var out []found
+	for _, line := range strings.Split(strings.TrimRight(string(res.Stdout), "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		if len(f) != 6 {
+			// Not the format asked for (a tmux without a UTF-8 locale prints tabs as "_"): reading it
+			// as "no sessions" would drop every running one, so keep what we know.
+			return nil, false
+		}
+		if !strings.HasPrefix(f[0], Prefix) || f[1] == "" {
+			continue
+		}
+		created, _ := strconv.ParseInt(f[4], 10, 64)
+		out = append(out, found{
+			s:    Session{ID: f[1], Project: f[2], Worktree: f[3], Started: time.Unix(created, 0).UTC(), Tmux: f[0]},
+			dead: f[5] == "1",
+		})
+	}
+	return out, true
+}
+
+func (s *Supervisor) exists(ctx context.Context, name string) bool {
+	_, err := s.tmux(ctx, "has-session", "-t", "="+name)
+	return err == nil
+}
+
+func (s *Supervisor) paneDead(ctx context.Context, name string) (bool, int) {
+	out, err := s.tmux(ctx, "display-message", "-p", "-t", name+":", "#{pane_dead}\t#{pane_dead_status}")
+	if err != nil {
+		return false, 0
+	}
+	f := strings.Split(strings.TrimSpace(out), "\t")
+	if len(f) != 2 {
+		return false, 0
+	}
+	code, _ := strconv.Atoi(f[1])
+	return f[0] == "1", code
+}
+
+// capture returns the session's screen and recent history, without colours.
+func (s *Supervisor) capture(ctx context.Context, name string) string {
+	out, err := s.tmux(ctx, "capture-pane", "-p", "-J", "-S", "-200", "-t", name+":")
+	if err != nil {
+		return ""
+	}
+	return clean(out)
+}
+
+func (s *Supervisor) tmux(ctx context.Context, args ...string) (string, error) {
+	// -u: tmux treats the client as UTF-8 even without a locale (launchd sets none).
+	res, err := s.o.Programs.Run(ctx, "", hostprog.Tmux, append([]string{"-u"}, args...)...)
+	if err != nil {
+		return "", err
+	}
+	if res.ExitCode != 0 {
+		msg := strings.TrimSpace(string(res.Stderr))
+		if msg == "" {
+			msg = fmt.Sprintf("exit status %d", res.ExitCode)
+		}
+		return "", fmt.Errorf("tmux %s: %s", args[0], msg)
+	}
+	return string(res.Stdout), nil
+}
+
+var ansi = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[()][0-9A-Za-z]`)
+
+func clean(s string) string {
+	s = ansi.ReplaceAllString(s, "")
+	return strings.ReplaceAll(s, "\r", "")
+}
+
+// exitReason is the last few lines Claude printed, or its exit status if it printed nothing.
+func exitReason(screen string, code int) string {
+	var ls []string
+	for _, l := range strings.Split(screen, "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" || strings.HasPrefix(l, "Pane is dead") {
+			continue
+		}
+		ls = append(ls, l)
+	}
+	if len(ls) > 3 {
+		ls = ls[len(ls)-3:]
+	}
+	if len(ls) == 0 {
+		return fmt.Sprintf("Claude exited (%d) without saying why.", code)
+	}
+	return "Claude exited: " + strings.Join(ls, "\n")
+}
+
+// newID returns a random UUID (version 4), the form Claude's --session-id takes.
+func newID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}

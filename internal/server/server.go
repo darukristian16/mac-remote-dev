@@ -17,6 +17,8 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/caller"
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
+	"github.com/darukristian16/mac-remote-dev/internal/sessions"
+	"github.com/darukristian16/mac-remote-dev/internal/terminal"
 )
 
 // Config is everything the handler depends on. Nothing in it reaches the Host except Programs.
@@ -35,6 +37,8 @@ type Config struct {
 	Heartbeat time.Duration
 	// Projects is the Projects list and its changes, kept in the central config.
 	Projects *projects.Service
+	// Sessions are the Claude sessions the Console starts. Optional.
+	Sessions *sessions.Supervisor
 	// Hub tells open event streams that something changed. Optional.
 	Hub *Hub
 }
@@ -85,13 +89,10 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /api/projects", s.changeProjects(func(p *projects.Service, path string) (projects.List, error) { return p.Add(path) }))
 	mux.HandleFunc("POST /api/projects/hide", s.changeProjects(func(p *projects.Service, path string) (projects.List, error) { return p.Hide(path) }))
 	mux.HandleFunc("POST /api/projects/show", s.changeProjects(func(p *projects.Service, path string) (projects.List, error) { return p.Show(path) }))
-	mux.HandleFunc("POST /api/projects/spawn", s.setSpawn)
-	mux.HandleFunc("POST /api/remote-control/start", s.changeProjectsCtx(func(r *http.Request, p *projects.Service, path string) (projects.List, error) {
-		return p.StartRemote(r.Context(), path)
-	}))
-	mux.HandleFunc("POST /api/remote-control/stop", s.changeProjectsCtx(func(r *http.Request, p *projects.Service, path string) (projects.List, error) {
-		return p.StopRemote(r.Context(), path)
-	}))
+	mux.HandleFunc("GET /api/sessions", s.listSessions)
+	mux.HandleFunc("POST /api/sessions", s.startSession)
+	mux.HandleFunc("POST /api/sessions/end", s.endSession)
+	mux.HandleFunc("GET /api/sessions/{id}/terminal", s.sessionTerminal)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "No such endpoint: "+r.Method+" "+r.URL.Path)
 	})
@@ -114,8 +115,8 @@ func (s *srv) host(w http.ResponseWriter, r *http.Request) {
 }
 
 // events is the live stream. It says hello (with the heartbeat interval, so the page can tell a
-// silent stream from a dead one), then pings, and sends "projects" when a Project's state changed
-// on the Host, so the page reads the list again.
+// silent stream from a dead one), then pings, and sends a topic ("projects", "sessions") when that
+// changed on the Host, so the page reads it again.
 func (s *srv) events(w http.ResponseWriter, r *http.Request) {
 	fl, ok := w.(http.Flusher)
 	if !ok {
@@ -227,11 +228,6 @@ func (s *srv) listProjects(w http.ResponseWriter, r *http.Request) {
 
 // changeProjects reads {"path": "..."} and applies one change to the Projects list.
 func (s *srv) changeProjects(do func(*projects.Service, string) (projects.List, error)) http.HandlerFunc {
-	return s.changeProjectsCtx(func(_ *http.Request, p *projects.Service, path string) (projects.List, error) { return do(p, path) })
-}
-
-// changeProjectsCtx is changeProjects for a change that needs the request (to run Host programs).
-func (s *srv) changeProjectsCtx(do func(*http.Request, *projects.Service, string) (projects.List, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.cfg.Projects == nil {
 			writeErr(w, http.StatusServiceUnavailable, "Projects are not set up in this Console.")
@@ -244,27 +240,9 @@ func (s *srv) changeProjectsCtx(do func(*http.Request, *projects.Service, string
 			writeErr(w, http.StatusBadRequest, "The request is not valid JSON: "+err.Error())
 			return
 		}
-		l, err := do(r, s.cfg.Projects, body.Path)
+		l, err := do(s.cfg.Projects, body.Path)
 		writeList(w, l, err)
 	}
-}
-
-// setSpawn reads {"path": "...", "mode": "same-dir" | "worktree"}.
-func (s *srv) setSpawn(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Projects == nil {
-		writeErr(w, http.StatusServiceUnavailable, "Projects are not set up in this Console.")
-		return
-	}
-	var body struct {
-		Path string `json:"path"`
-		Mode string `json:"mode"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, "The request is not valid JSON: "+err.Error())
-		return
-	}
-	l, err := s.cfg.Projects.SetSpawn(body.Path, body.Mode)
-	writeList(w, l, err)
 }
 
 func writeList(w http.ResponseWriter, l projects.List, err error) {
@@ -299,4 +277,90 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 // writeErr replies with the Console's error shape: a reason a person can act on.
 func writeErr(w http.ResponseWriter, code int, reason string) {
 	writeJSON(w, code, map[string]string{"error": reason})
+}
+
+// ---- Claude sessions ----------------------------------------------------------------------------
+
+// SessionList is the reply of the sessions endpoints.
+type SessionList struct {
+	Sessions []sessions.Session `json:"sessions"`
+	// Session is the one just started (POST /api/sessions only).
+	Session *sessions.Session `json:"session,omitempty"`
+}
+
+func (s *srv) sessionsReady(w http.ResponseWriter) bool {
+	if s.cfg.Sessions == nil || s.cfg.Projects == nil {
+		writeErr(w, http.StatusServiceUnavailable, "Claude sessions are not set up in this Console.")
+		return false
+	}
+	return true
+}
+
+func (s *srv) listSessions(w http.ResponseWriter, r *http.Request) {
+	if !s.sessionsReady(w) {
+		return
+	}
+	writeJSON(w, http.StatusOK, SessionList{Sessions: s.cfg.Sessions.List()})
+}
+
+// startSession reads {"path": "...", "worktree": bool} and starts a Claude session in that Project.
+func (s *srv) startSession(w http.ResponseWriter, r *http.Request) {
+	if !s.sessionsReady(w) {
+		return
+	}
+	var body struct {
+		Path     string `json:"path"`
+		Worktree bool   `json:"worktree"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "The request is not valid JSON: "+err.Error())
+		return
+	}
+	p, err := s.cfg.Projects.Find(body.Path)
+	if err != nil {
+		writeList(w, projects.List{}, err)
+		return
+	}
+	if body.Worktree && !p.Git {
+		writeErr(w, http.StatusBadRequest, p.Path+" is not a git repo, so a session cannot start in a new worktree.")
+		return
+	}
+	x, err := s.cfg.Sessions.Start(r.Context(), p.ID, body.Worktree)
+	if err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "The Claude session could not start. "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, SessionList{Sessions: s.cfg.Sessions.List(), Session: &x})
+}
+
+// endSession reads {"id": "..."} and ends that session.
+func (s *srv) endSession(w http.ResponseWriter, r *http.Request) {
+	if !s.sessionsReady(w) {
+		return
+	}
+	var body struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "The request is not valid JSON: "+err.Error())
+		return
+	}
+	if err := s.cfg.Sessions.End(r.Context(), body.ID); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "The Claude session could not be ended. "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, SessionList{Sessions: s.cfg.Sessions.List()})
+}
+
+// sessionTerminal attaches a WebSocket to a running session's tmux session.
+func (s *srv) sessionTerminal(w http.ResponseWriter, r *http.Request) {
+	if !s.sessionsReady(w) {
+		return
+	}
+	x, ok := s.cfg.Sessions.Get(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "This Claude session has ended.")
+		return
+	}
+	terminal.Attach(w, r, s.cfg.Programs[hostprog.Tmux], x.Tmux)
 }

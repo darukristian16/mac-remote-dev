@@ -12,6 +12,7 @@ import { SkeletonRows } from './ui/SkeletonRows';
 import { PilotLight, StatusLabel } from './ui/StatusShape';
 import { Sheet } from './ui/Sheet';
 import { HiddenProjects, ProjectScreen, Projects } from './projects';
+import { SessionScreen } from './sessions';
 import { getText, hostInfo, link } from './api';
 import { openSheet, push, type Screen } from './nav';
 import { useStore } from './store';
@@ -82,6 +83,7 @@ function Host() {
 const LICENCES = [
   { id: 'ibm-plex', name: 'IBM Plex', licence: 'SIL Open Font License 1.1', file: '/licenses/OFL-IBM-Plex.txt' },
   { id: 'lucide', name: 'Lucide', licence: 'ISC License', file: '/licenses/ISC-Lucide.txt' },
+  { id: 'xterm', name: 'xterm.js', licence: 'MIT License', file: '/licenses/MIT-xterm.js.txt' },
 ];
 
 function Licences() {
@@ -147,6 +149,7 @@ export function renderScreen(s: Screen) {
     case 'licence': return <Licence id={s.id} />;
     case 'project': return <ProjectScreen id={s.id} />;
     case 'hidden': return <HiddenProjects />;
+    case 'session': return <SessionScreen id={s.id} />;
   }
 }
 

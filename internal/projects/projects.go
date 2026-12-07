@@ -4,7 +4,6 @@
 package projects
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -14,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/darukristian16/mac-remote-dev/internal/config"
-	"github.com/darukristian16/mac-remote-dev/internal/remote"
 )
 
 // Project is one row of the list.
@@ -29,10 +27,6 @@ type Project struct {
 	Added bool `json:"added"`
 	// Git is true for a git repo (a folder or a worktree), the only kind that can spawn worktrees.
 	Git bool `json:"git"`
-	// Spawn is where Remote Control starts new Claude sessions: same-dir or worktree.
-	Spawn string `json:"spawn"`
-	// RC is the Project's Remote Control.
-	RC remote.Status `json:"rc"`
 }
 
 // List is the reply of every Projects endpoint.
@@ -58,7 +52,6 @@ type Service struct {
 	home  string // canonical
 	dir   string // canonical home/dev/projects, or home/dev/projects if it does not exist
 	store *config.Store
-	rc    *remote.Supervisor // nil: every Remote Control shows as stopped
 }
 
 // New returns the Projects list for the given home folder, storing changes in store.
@@ -74,79 +67,17 @@ func New(home string, store *config.Store) (*Service, error) {
 	return &Service{home: h, dir: dir, store: store}, nil
 }
 
-// SetRemote connects the Remote Control supervisor; done once, before serving.
-func (s *Service) SetRemote(rc *remote.Supervisor) { s.rc = rc }
-
-// StartRemote starts a Project's Remote Control in its spawn mode.
-func (s *Service) StartRemote(ctx context.Context, id string) (List, error) {
-	return s.withRemote(id, func(p Project) error {
-		if err := s.rc.Start(ctx, p.ID, p.Spawn); err != nil {
-			return fmt.Errorf("Remote Control for %s could not start: %w", p.Name, err)
-		}
-		return nil
-	})
-}
-
-// StopRemote stops a Project's Remote Control, or clears its failure.
-func (s *Service) StopRemote(ctx context.Context, id string) (List, error) {
-	return s.withRemote(id, func(p Project) error {
-		if err := s.rc.Stop(ctx, p.ID); err != nil {
-			return fmt.Errorf("Remote Control for %s could not stop: %w", p.Name, err)
-		}
-		return nil
-	})
-}
-
-// SetSpawn chooses where a Project's new Claude sessions start. It applies the next time Remote
-// Control starts: a running one is left alone, since restarting it would end its sessions.
-func (s *Service) SetSpawn(id, mode string) (List, error) {
-	if mode != remote.SameDir && mode != remote.Worktree {
-		return List{}, reason(400, "Choose same-dir or worktree.")
-	}
+// Find returns one Project, hidden ones included.
+func (s *Service) Find(id string) (Project, error) {
 	f, err := s.store.Get()
 	if err != nil {
-		return List{}, err
+		return Project{}, err
 	}
 	p, ok := s.all(f)[id]
 	if !ok {
-		return List{}, reason(404, "%s is not a Project.", s.display(id))
+		return Project{}, reason(404, "%s is not a Project.", s.display(id))
 	}
-	if mode == remote.Worktree && !p.Git {
-		return List{}, reason(400, "%s is not a git repo, so it cannot start sessions in a new worktree.", p.Path)
-	}
-	f, err = s.store.Update(func(f *config.File) error {
-		if f.Projects.Spawn == nil {
-			f.Projects.Spawn = map[string]string{}
-		}
-		if mode == remote.SameDir {
-			delete(f.Projects.Spawn, id)
-		} else {
-			f.Projects.Spawn[id] = mode
-		}
-		return nil
-	})
-	if err != nil {
-		return List{}, err
-	}
-	return s.list(f, ""), nil
-}
-
-func (s *Service) withRemote(id string, do func(Project) error) (List, error) {
-	if s.rc == nil {
-		return List{}, reason(503, "Remote Control is not set up in this Console.")
-	}
-	f, err := s.store.Get()
-	if err != nil {
-		return List{}, err
-	}
-	p, ok := s.all(f)[id]
-	if !ok {
-		return List{}, reason(404, "%s is not a Project.", s.display(id))
-	}
-	if err := do(p); err != nil {
-		return List{}, err
-	}
-	return s.list(f, ""), nil
+	return p, nil
 }
 
 // Home is the owner's home folder (~), canonical.
@@ -274,17 +205,6 @@ func (s *Service) all(f config.File) map[string]Project {
 		}
 		_, gerr := os.Stat(filepath.Join(id, ".git"))
 		all[id] = Project{ID: id, Name: name, Path: s.display(id), Added: true, Git: gerr == nil}
-	}
-	for id, p := range all {
-		p.Spawn = remote.SameDir
-		if f.Projects.Spawn[id] == remote.Worktree && p.Git {
-			p.Spawn = remote.Worktree
-		}
-		p.RC = remote.Status{State: remote.Stopped}
-		if s.rc != nil {
-			p.RC = s.rc.Status(id)
-		}
-		all[id] = p
 	}
 	return all
 }

@@ -16,7 +16,7 @@ The owner has made the Host (an always-on Mac mini) their single development mac
 
 Replace Parsec with tools made for each job, and build only the missing piece, the **Console**:
 
-- Claude sessions run inside the Console (ADR 0006): each is the real `claude` CLI in a window of the Console's tmux session, shown on a Terminal screen with a key bar and composer, and every session on the Host appears on a Sessions board with its Session status, reported by Claude Code hooks. No Remote Control, no Claude app.
+- Claude sessions run inside the Console (ADR 0006): each is the real `claude` CLI in a tmux session of its own, shown on a Terminal screen with a key bar and composer, and every session on the Host appears on a Sessions board with its Session status, reported by Claude Code hooks. No Remote Control, no Claude app.
 - Real coding on the Laptop happens in Windows VS Code over Remote-SSH to the Host. The shell on the Phone is Termius with mosh into tmux.
 - The **Console** is one Go executable on the Host, started at login by launchd, that joins the tailnet as its own device `console` through tsnet. It serves a TypeScript single-page app (embedded in the executable) plus a JSON API with live server-sent-event streams, and only the Laptop and Phone may reach it. It runs Claude sessions and manages Projects, Services and Previews, files and git, Quick commands and Host health, and sends push notifications for seven events.
 - A **Menu bar item** on the Host turns the Console on or off and shows what it is using. Console off stops the Console and everything it started, freeing its resources, and stays off until turned on (ADR 0005).
@@ -186,10 +186,10 @@ The first usable slice is: the Console under launchd on tsnet, listing Projects,
 
 ### Claude sessions
 
-- A Console-started Claude session is a window of the Console's tmux session `console` (created with `tmux -u`, `remain-on-exit on`), named `cs-<short id>` and tagged with the Project path and the Console's session id. Its pane runs the owner's login shell with `exec claude …` (`$SHELL -i -l -c`), so quitting Claude closes the window and there is never a bare shell (ADR 0003 amendment). Spawn mode is chosen per session: the Project's folder, or a new git worktree (the exact `claude` flag for worktrees is verified first; otherwise the Console creates the worktree with `git worktree add` and starts `claude` in it).
+- A Console-started Claude session is a tmux session of its own (`tmux -u`, `remain-on-exit on`, status bar off), named `cs-<first 8 of its id>` and tagged with Claude's session id and the Project path. One tmux session per Claude session, not windows of a shared one: in a shared session every client follows the current window, so the Phone and the Laptop could not each look at a different Claude session. The Console starts Claude with `--session-id <uuid>` of its choosing, so the id it shows is the one in the transcript and the hooks. Its pane runs the owner's login shell with `exec claude …` (`$SHELL -i -l -c`), so quitting Claude ends the tmux session and there is never a bare shell (ADR 0003 amendment). Where it runs is chosen per session: the Project's folder, or a new git worktree (`claude --worktree console-<id>`). A start counts once Claude has stayed up 1.5 s; one that exits sooner is refused with its last lines as the reason.
 - The environment of Console-started sessions adds `DISABLE_TELEMETRY=1`, `DISABLE_ERROR_REPORTING=1`, `DISABLE_FEEDBACK_COMMAND=1` and `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1` (not `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which also disables feature flags), and `LC_CTYPE=UTF-8` when the launchd environment has no locale.
-- A Console restart adopts every `cs-` window it finds (the tmux server outlives the Console). After a Host reboot no window exists: the sessions the Console knew show as Ended with Resume, which starts `claude --resume <claude session id>` in a new window. Nothing resumes on its own.
-- Ending a session (after a confirmation) sends Claude an interrupt and `/exit`, then kills the window if it is still there after a few seconds.
+- A Console restart adopts every tagged `cs-` tmux session it finds (the tmux server outlives the Console). After a Host reboot none exists: the sessions the Console knew show as Ended with Resume, which starts `claude --resume <claude session id>` in a new tmux session. Nothing resumes on its own.
+- Ending a session (after a confirmation) sends Claude Escape and `/exit`, then closes its tmux session if it is still there after a few seconds.
 - Past sessions per Project come from the transcripts in `~/.claude/projects/` (read only: date, first prompt, Claude session id).
 - Sessions started outside the Console (Ghostty, Termius) appear on the board through hooks; the Console can show their status and Resume them when ended, but does not attach a Terminal screen to a pane it does not own.
 
@@ -202,7 +202,7 @@ The first usable slice is: the Console under launchd on tsnet, listing Projects,
 
 ### Terminal screen
 
-- xterm.js in the SPA, connected by a WebSocket to a `tmux attach` of the session's window running in a pseudo-terminal on the Host. The WebSocket is served only on `console` (tsnet), checks the caller with the same resolver as every endpoint, and refuses any Origin other than the Console's own.
+- xterm.js in the SPA, connected by a WebSocket to a `tmux attach` of the session's tmux session running in a pseudo-terminal on the Host (binary messages carry the bytes, a text message the size; close code 4000 when the session ended). The WebSocket is served only on `console` (tsnet), checks the caller with the same resolver as every endpoint, and refuses any Origin other than the Console's own.
 - On the Phone: a key bar (Esc, Tab, Shift+Tab, Ctrl+C, ↑, ↓, ←, →, Enter, `/`, `@`) and a native text field as the composer (avoids mobile keyboard composition bugs in xterm.js; dictation works) with Send and Insert. Scrollback is readable through a reader view of the pane's history. Files and photos are uploaded to a Console-owned folder on the Host and their path is inserted.
 - Several clients (Phone, Laptop, Ghostty) can attach to one window; tmux sizes the window to the most recent client.
 

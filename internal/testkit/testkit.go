@@ -28,7 +28,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/config"
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
-	"github.com/darukristian16/mac-remote-dev/internal/remote"
+	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 	"github.com/darukristian16/mac-remote-dev/internal/server"
 )
 
@@ -63,12 +63,14 @@ type Options struct {
 	Home string
 	// Config is the central config file; default: config.json in a temporary folder outside Home.
 	Config string
-	// Shell is the owner's shell that Remote Control is run with; default /bin/zsh.
+	// Shell is the owner's shell that Claude sessions are run with; default /bin/zsh.
 	Shell string
 	// BeforeStart scripts the fakes before the Console first looks at the Host.
 	BeforeStart func(*Fakes)
-	// RCReadyAfter is how long a Remote Control must stay up to count as running; default 150ms.
-	RCReadyAfter time.Duration
+	// Programs replaces the fakes for some programs (for example a real tmux on its own socket).
+	Programs hostprog.Programs
+	// StartCheck is how long a new Claude session must stay up to count as started; default 300ms.
+	StartCheck time.Duration
 }
 
 // Console is a running in-process Console.
@@ -109,20 +111,23 @@ func Start(t testing.TB, o Options) *Console {
 	if o.Shell == "" {
 		o.Shell = "/bin/zsh"
 	}
-	if o.RCReadyAfter == 0 {
-		o.RCReadyAfter = 150 * time.Millisecond
+	if o.StartCheck == 0 {
+		o.StartCheck = 300 * time.Millisecond
+	}
+	progs := fk.Programs()
+	for k, v := range o.Programs {
+		progs[k] = v
 	}
 	hub := server.NewHub()
-	rc := remote.New(remote.Options{Programs: fk.Programs(), Shell: o.Shell, Home: ps.Home(), Poll: 20 * time.Millisecond,
-		ReadyAfter: o.RCReadyAfter, OnChange: func() { hub.Notify("projects") }})
-	ps.SetRemote(rc)
+	ss := sessions.New(sessions.Options{Programs: progs, Shell: o.Shell, Poll: 20 * time.Millisecond,
+		StartCheck: o.StartCheck, EndWait: time.Second, OnChange: func() { hub.Notify("sessions") }})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { rc.Run(ctx); close(done) }()
+	go func() { ss.Run(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
 	h := server.New(server.Config{
-		Resolver: Resolver, Allow: []string{Laptop, Phone}, Programs: fk.Programs(),
-		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat, Projects: ps, Hub: hub,
+		Resolver: Resolver, Allow: []string{Laptop, Phone}, Programs: progs,
+		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat, Projects: ps, Sessions: ss, Hub: hub,
 	})
 	s := httptest.NewServer(h)
 	t.Cleanup(s.Close)
