@@ -177,3 +177,4 @@ Record the date and the result each time.
 | 2026-12-07 | Setup script, second run | "Nothing changed: the Host was already set up.", no password asked |
 | 2026-12-07 | Console killed | launchd started it again within a second and it served again |
 | 2026-12-07 | Opened on the Phone (agent running) | Home loads, "Host OK" |
+| 2026-12-07 | Host restarted, no hand login | automatic login, agent started on its own (first run since boot); serving 18 s after boot; opened on the Phone |
