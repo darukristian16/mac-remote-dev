@@ -14,6 +14,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -29,16 +30,26 @@ import (
 
 	"github.com/darukristian16/mac-remote-dev/internal/caller"
 	"github.com/darukristian16/mac-remote-dev/internal/config"
+	"github.com/darukristian16/mac-remote-dev/internal/hooksetup"
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
+	"github.com/darukristian16/mac-remote-dev/internal/local"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
-	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 	"github.com/darukristian16/mac-remote-dev/internal/server"
+	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 	"github.com/darukristian16/mac-remote-dev/web"
 )
 
 var version = "dev" // set with -ldflags "-X main.version=..."
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "hook":
+			os.Exit(runHook(os.Args[2:]))
+		case "hooks":
+			os.Exit(runHooks(os.Args[2:]))
+		}
+	}
 	var (
 		stateDir  = flag.String("state-dir", "", "persistent folder for the tsnet node's state (required unless --dev-listen); never a temp folder")
 		hostname  = flag.String("hostname", "console", "the Console's device name on the tailnet")
@@ -49,6 +60,7 @@ func main() {
 		heartbeat = flag.Duration("heartbeat", 15*time.Second, "interval of the live stream's ping")
 		confPath  = flag.String("config", "", "the central Console config file (default: config.json next to --state-dir; required with --dev-listen)")
 		homeDir   = flag.String("home", "", "the owner's home folder, ~ (default: the current user's; tests only)")
+		hookSock  = flag.String("hook-socket", "", "the Host-only socket `console hook` sends Claude Code's hook events to (default: console.sock next to the config file)")
 	)
 	flag.Parse()
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
@@ -76,9 +88,13 @@ func main() {
 	host, _ := os.Hostname()
 	host = strings.TrimSuffix(host, ".local")
 	cfg := server.Config{Allow: names, Programs: progs, SPA: spa, HostName: host, Version: version, Heartbeat: *heartbeat}
-	cfg.Projects, err = openProjects(*confPath, *stateDir, *homeDir, *devListen != "")
+	var confFile string
+	cfg.Projects, confFile, err = openProjects(*confPath, *stateDir, *homeDir, *devListen != "")
 	if err != nil {
 		log.Fatal(err)
+	}
+	if *hookSock == "" {
+		*hookSock = filepath.Join(filepath.Dir(confFile), "console.sock")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -94,8 +110,23 @@ func main() {
 	// Claude sessions run in tmux sessions that outlive the Console; a restarted Console takes over
 	// the ones still running (ADR 0006).
 	cfg.Hub = server.NewHub()
-	cfg.Sessions = sessions.New(sessions.Options{Programs: progs, OnChange: func() { cfg.Hub.Notify("sessions") }})
+	cfg.Sessions = sessions.New(sessions.Options{Programs: progs, OnChange: func() { cfg.Hub.Notify("sessions") },
+		ProjectOf: projectOf(cfg.Projects)})
 	go cfg.Sessions.Run(ctx)
+
+	// Claude Code's hooks report every session's status over a socket only the owner can open.
+	// Without it the Console still serves (it is the owner's way in); the board then shows no status.
+	if ln, err := local.Listen(*hookSock); err != nil {
+		log.Printf("warning: hook socket: %v; the Sessions board gets no status until this is fixed", err)
+	} else {
+		defer os.Remove(*hookSock)
+		go func() {
+			if err := local.Serve(ctx, ln, local.Handler(cfg.Sessions)); err != nil {
+				log.Printf("hook socket: %v", err)
+			}
+		}()
+		log.Printf("hook socket: %s", *hookSock)
+	}
 
 	if *devListen != "" {
 		if err := runDev(ctx, cfg, *devListen, *devDevice); err != nil {
@@ -111,42 +142,133 @@ func main() {
 // openProjects opens the central config and the Projects list. The config defaults to the folder
 // that holds the tsnet state (~/Library/Application Support/Console/config.json), and never lives
 // in the folder of discovered repos.
-func openProjects(confPath, stateDir, home string, dev bool) (*projects.Service, error) {
+func openProjects(confPath, stateDir, home string, dev bool) (*projects.Service, string, error) {
 	if confPath == "" {
 		if dev {
-			return nil, errors.New("--config is required with --dev-listen: the Console config file (e.g. .dev/config.json)")
+			return nil, "", errors.New("--config is required with --dev-listen: the Console config file (e.g. .dev/config.json)")
 		}
 		if stateDir == "" {
-			return nil, checkStateDir(stateDir)
+			return nil, "", checkStateDir(stateDir)
 		}
 		abs, err := filepath.Abs(stateDir)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		confPath = filepath.Join(filepath.Dir(abs), "config.json")
 	}
 	confPath, err := filepath.Abs(confPath)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if home == "" {
 		if home, err = os.UserHomeDir(); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
 	store := config.Open(confPath)
 	svc, err := projects.New(home, store)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if svc.InProjectsDir(confPath) {
-		return nil, fmt.Errorf("--config %s is inside %s; keep the Console config outside every Project", confPath, svc.Dir())
+		return nil, "", fmt.Errorf("--config %s is inside %s; keep the Console config outside every Project", confPath, svc.Dir())
 	}
 	if _, err := store.Get(); err != nil {
 		log.Printf("warning: %v", err)
 	}
 	log.Printf("config: %s", confPath)
-	return svc, nil
+	return svc, confPath, nil
+}
+
+// projectOf maps the folder a Claude session runs in to the Project holding it: the folder itself or
+// the nearest folder above it that is a Project (a worktree lives in <repo>/.claude/worktrees/<name>).
+// A folder in no Project stands for itself.
+func projectOf(ps *projects.Service) func(string) string {
+	return func(cwd string) string {
+		p := filepath.Clean(cwd)
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			p = r
+		}
+		for d := p; ; d = filepath.Dir(d) {
+			if x, err := ps.Find(d); err == nil {
+				return x.ID
+			}
+			if d == ps.Home() || d == filepath.Dir(d) {
+				return p
+			}
+		}
+	}
+}
+
+// defaultHookSocket is where the installed Console listens (next to its config).
+func defaultHookSocket() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "Library", "Application Support", "Console", "console.sock")
+}
+
+// runHook is `console hook`, run by Claude Code for every hook event: it forwards the event with
+// $TMUX_PANE and $TMUX to the Console. It prints nothing and exits 0 in every case: output from a
+// PermissionRequest hook can be read as a decision, and a Console that is off must not disturb Claude.
+func runHook(args []string) int {
+	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	sock := fs.String("socket", "", "the Console's hook socket")
+	_ = fs.Parse(args)
+	if *sock == "" {
+		*sock = os.Getenv("CONSOLE_HOOK_SOCKET")
+	}
+	if *sock == "" {
+		*sock = defaultHookSocket()
+	}
+	_ = local.Send(*sock, os.Getenv("TMUX_PANE"), os.Getenv("TMUX"), os.Stdin, time.Second)
+	return 0
+}
+
+// runHooks is `console hooks install|uninstall [--settings <file>]`, used by the setup script.
+func runHooks(args []string) int {
+	if len(args) == 0 || (args[0] != "install" && args[0] != "uninstall") {
+		fmt.Fprintln(os.Stderr, "usage: console hooks install|uninstall [--settings ~/.claude/settings.json]")
+		return 2
+	}
+	fs := flag.NewFlagSet("hooks", flag.ContinueOnError)
+	settings := fs.String("settings", "", "the Claude Code settings file (default: ~/.claude/settings.json)")
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
+	if *settings == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		*settings = filepath.Join(home, ".claude", "settings.json")
+	}
+	bin, err := os.Executable()
+	if err == nil {
+		bin, err = filepath.EvalSymlinks(bin)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	do := hooksetup.Install
+	if args[0] == "uninstall" {
+		do = hooksetup.Uninstall
+	}
+	res, err := do(*settings, hooksetup.Command(bin))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	switch {
+	case !res.Changed:
+		fmt.Printf("%s: already up to date\n", *settings)
+	case res.Backup != "":
+		fmt.Printf("%s: updated (backup: %s)\n", *settings, res.Backup)
+	default:
+		fmt.Printf("%s: written\n", *settings)
+	}
+	return 0
 }
 
 // runDev serves on a loopback address only, with every request coming from one device.

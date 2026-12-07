@@ -1,6 +1,7 @@
 #!/bin/bash
 # Prepare the Host, or rebuild it: tmux and mosh, Remote Login, Screen Sharing, the default tmux
-# session, and the Console built, installed and started by its launchd agent at login.
+# session, the Console built, installed and started by its launchd agent at login, and the Console's
+# Claude Code hooks merged into ~/.claude/settings.json (asked once, with a backup).
 #
 # Re-runnable: every step checks first and changes only what is missing. A second run changes
 # nothing and says so. sudo is asked for only when Remote Login or Screen Sharing must be turned on.
@@ -235,6 +236,30 @@ else
 fi
 
 check_running
+
+step "Claude Code hooks (Session status on the Sessions board)"
+# Every Claude session on the Host reports its status through `console hook`. Only the Console's own
+# entries are touched; the first time, the owner is asked. Remove them with: "$BIN" hooks uninstall
+SETTINGS="$HOME/.claude/settings.json"
+hooks_install() {
+	out=$("$BIN" hooks install --settings "$SETTINGS") || fail "could not merge the hooks into $SETTINGS"
+	case "$out" in
+	*"already up to date"*) ok "hooks in $SETTINGS" ;;
+	*) changed "${out#"$SETTINGS: "}" ;;
+	esac
+}
+if [ -f "$SETTINGS" ] && grep -qF "/console' hook" "$SETTINGS"; then
+	hooks_install
+elif [ -t 0 ]; then
+	printf '  Merge the Console'"'"'s hooks into %s? A backup is made first. [y/N] ' "$SETTINGS"
+	read -r answer
+	case "$answer" in
+	[yY]*) hooks_install ;;
+	*) warn "hooks not installed: the Sessions board shows no status until they are (run this script again)" ;;
+	esac
+else
+	warn "hooks not installed (no terminal to ask in); run this script from a terminal"
+fi
 
 printf '\n'
 if [ "$changes" = 0 ]; then echo "Nothing changed: the Host was already set up."; else echo "$changes change(s) made."; fi

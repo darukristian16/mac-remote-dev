@@ -109,8 +109,20 @@ func sessionList(t *testing.T, c *testkit.Console) []sessionView {
 	return l.Sessions
 }
 
+// running is the list without ended sessions (they stay on the board as Ended).
+func running(l []sessionView) []sessionView {
+	var out []sessionView
+	for _, x := range l {
+		if x.Status != "ended" {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
 type sessionView struct {
-	ID, Project, Worktree, Tmux string
+	ID, Project, Worktree, Tmux, Status string
+	Owned                               bool
 }
 
 var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
@@ -250,8 +262,8 @@ func TestEndAsksClaudeToExitAndClosesTheSession(t *testing.T) {
 	if !strings.HasSuffix(strings.TrimSpace(h.read(t, "exit")), "/exit") {
 		t.Fatal("claude was not sent /exit")
 	}
-	if l := sessionList(t, c); len(l) != 0 {
-		t.Fatalf("list %+v", l)
+	if l := sessionList(t, c); len(l) != 1 || l[0].ID != s.ID || l[0].Status != "ended" || !l[0].Owned || l[0].Tmux != "" {
+		t.Fatalf("an ended session stays on the board as Ended: %+v", l)
 	}
 	if got := h.tmuxSessions(t); len(got) != 0 {
 		t.Fatalf("tmux sessions left: %v", got)
@@ -283,7 +295,10 @@ func TestASessionClosedOutsideTheConsoleLeavesTheList(t *testing.T) {
 	c := startConsole(t, h, home)
 	_, s, _ := startSession(t, c, canon(t, filepath.Join(home, "dev/projects/app")), false)
 	must(t, exec.Command(h.tmux, "kill-session", "-t", s.Tmux).Run())
-	waitFor(t, func() bool { return len(sessionList(t, c)) == 0 })
+	waitFor(t, func() bool {
+		l := sessionList(t, c)
+		return len(running(l)) == 0 && len(l) == 1 && l[0].Status == "ended"
+	})
 }
 
 func TestTerminalCarriesBothWaysAndClosesWhenTheSessionEnds(t *testing.T) {

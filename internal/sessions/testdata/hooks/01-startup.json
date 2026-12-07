@@ -1,0 +1,8 @@
+{
+ "session_id": "5b0c2a8e-1f3d-4c6e-9a7b-2d4e6f8a0b1c",
+ "transcript_path": "{{home}}/.claude/projects/-alpha/5b0c2a8e-1f3d-4c6e-9a7b-2d4e6f8a0b1c.jsonl",
+ "cwd": "{{home}}/dev/projects/alpha",
+ "hook_event_name": "SessionStart",
+ "source": "startup",
+ "model": "claude-haiku-5-5"
+}

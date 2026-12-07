@@ -1,6 +1,7 @@
 /**
- * Claude sessions (ADR 0006): each is the real `claude` in a tmux session on the Host. A Project's
- * sessions, the sheets that start and end one, and the Terminal screen that shows one.
+ * Claude sessions (ADR 0006): each is the real `claude` in a tmux session on the Host. The Sessions
+ * board, a Project's sessions, the sheets that start and end one, and the Terminal screen that shows
+ * one. Session status comes from Claude Code hooks, for sessions started anywhere on the Host.
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Plus, SquareTerminal } from 'lucide-preact';
@@ -10,7 +11,8 @@ import { Empty, Page, Section } from './ui/Page';
 import { FieldError } from './ui/Field';
 import { Sheet } from './ui/Sheet';
 import { SkeletonRows } from './ui/SkeletonRows';
-import { StatusLabel } from './ui/StatusShape';
+import { StatusLabel, type Status } from './ui/StatusShape';
+import { ago } from './ui/time';
 import { Terminal, type TerminalState } from './ui/Terminal';
 import { useHostReachable } from './ui/UnreachableBanner';
 import { ApiError, get, link, post, sessionsChanged } from './api';
@@ -18,7 +20,21 @@ import { closeSheet, openSheet, push } from './nav';
 import { projectList, type Project } from './projects';
 import { Store, useStore } from './store';
 
-export interface Session { id: string; project: string; worktree?: string; started: string; tmux: string }
+export type SessionStatus = 'working' | 'needs_you' | 'done' | 'failed' | 'ended';
+
+export interface Session {
+  id: string; project: string; worktree?: string; started: string;
+  /** Set while a session the Console started runs: only those open a Terminal screen. */
+  tmux?: string;
+  /** Started by the Console (else in Ghostty, Termius…). */
+  owned: boolean;
+  status: SessionStatus;
+  /** Claude's permission mode. */
+  mode?: string;
+  /** What it is doing, waits on, or last said: one line. */
+  detail?: string;
+  changed: string;
+}
 interface SessionList { sessions: Session[]; session?: Session }
 
 /** The last list the Host sent; kept while the Host is unreachable. */
@@ -57,45 +73,129 @@ export function sessionName(x: Session): string {
   return x.worktree ? x.worktree : `Started ${clock.format(new Date(x.started))} · ${x.id.slice(0, 4)}`;
 }
 
+/** Session status as a shape and a word (DESIGN.md: Status; Working and Done are both Running). */
+export const STATUS: Record<SessionStatus, { shape: Status; word: string }> = {
+  needs_you: { shape: 'attention', word: 'Needs you' },
+  working: { shape: 'running', word: 'Working' },
+  done: { shape: 'running', word: 'Done' },
+  failed: { shape: 'failed', word: 'Failed' },
+  ended: { shape: 'stopped', word: 'Ended' },
+};
+
+/** The board's order of groups: Needs you first, Ended last. */
+const GROUPS: SessionStatus[] = ['needs_you', 'working', 'done', 'failed', 'ended'];
+
+/** Claude's permission modes in the words its own status line uses. */
+const MODES: Record<string, string> = {
+  default: 'Manual', plan: 'Plan', acceptEdits: 'Accept edits', auto: 'Auto', dontAsk: "Don't ask", bypassPermissions: 'Bypass permissions',
+};
+
+export const running = (x: Session) => x.status !== 'ended';
+/** A row opens the Terminal screen only for a running session the Console started. */
+const opens = (x: Session) => x.owned && !!x.tmux && running(x);
+
 function projectOf(x: Session): Project | undefined {
   const l = projectList.value;
   return l?.projects.find((p) => p.id === x.project) ?? l?.hidden.find((p) => p.id === x.project);
 }
 
-// ---- a Project's sessions ------------------------------------------------------------------------
-function SessionRow({ x }: { x: Session }) {
+// ---- a session's row: on the board and on its Project's screen -------------------------------------
+/** Re-renders every 30 s, so the rows' ages stay true. */
+function useMinuteTick() {
+  const [, tick] = useState(0);
+  useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 30_000); return () => clearInterval(t); }, []);
+}
+
+/**
+ * One session: its title, Session status with mode and age, and what it is doing or last said. A
+ * running session the Console started opens its Terminal screen and can be ended; others only show.
+ */
+function SessionRow({ x, title }: { x: Session; title: string }) {
   const online = useHostReachable();
-  const name = sessionName(x);
+  const st = STATUS[x.status] ?? STATUS.done;
+  // The shape pulses once when the status changes while on screen.
+  const prev = useRef(x.status);
+  const pulse = prev.current !== x.status;
+  useEffect(() => { prev.current = x.status; }, [x.status]);
+  const meta = [MODES[x.mode ?? ''] ?? x.mode, ago(Date.now() - Date.parse(x.changed))].filter(Boolean).join(' · ');
+  const body = (
+    <>
+      <span class="row-lead"><Icon of={SquareTerminal} /></span>
+      <span class="row-text">
+        <span class="row-title ellip">{title}</span>
+        <span class="row-meta"><StatusLabel status={st.shape} word={meta ? `${st.word} · ${meta}` : st.word} pulse={pulse} key={x.status} /></span>
+        {x.detail && <span class="row-meta ellip">{x.detail}</span>}
+      </span>
+    </>
+  );
   return (
     <div class="row">
-      <button type="button" class="row-main" onClick={() => push({ s: 'session', id: x.id })}>
-        <span class="row-lead"><Icon of={SquareTerminal} /></span>
-        <span class="row-text">
-          <span class="row-title ellip">{name}</span>
-          <span class="row-meta"><StatusLabel status="running" word="Running" /></span>
+      {opens(x)
+        ? <button type="button" class="row-main" onClick={() => push({ s: 'session', id: x.id })}>{body}</button>
+        : <div class="row-main">{body}</div>}
+      {opens(x) && (
+        <span class="row-trail">
+          <button type="button" class="btn" onClick={() => openSheet({ s: 'endSession', id: x.id })} disabled={!online}
+            aria-label={`End ${title}`}>
+            End
+          </button>
         </span>
-      </button>
-      <span class="row-trail">
-        <button type="button" class="btn" onClick={() => openSheet({ s: 'endSession', id: x.id })} disabled={!online}
-          aria-label={`End ${name}`}>
-          End
-        </button>
-      </span>
+      )}
     </div>
   );
 }
 
-/** The Project screen's sessions: one row each, or a line saying there are none. */
+/** The Project screen's sessions that are running: one row each, or a line saying there are none. */
 export function ProjectSessions({ p }: { p: Project }) {
   const list = useSessions();
   const err = useStore(loadError);
-  const mine = list?.filter((x) => x.project === p.id) ?? [];
+  useMinuteTick();
+  const mine = list?.filter((x) => x.project === p.id && running(x)) ?? [];
   if (!list) return err ? <Section title="Claude sessions"><p class="card">{err}</p></Section> : <SkeletonRows rows={1} />;
   return (
     <Section title="Claude sessions">
       {mine.length === 0 ? <div class="card"><p class="meta">No sessions running. Start one with New session.</p></div>
-        : <div class="list">{mine.map((x) => <SessionRow key={x.id} x={x} />)}</div>}
+        : <div class="list">{mine.map((x) => <SessionRow key={x.id} x={x} title={sessionName(x)} />)}</div>}
     </Section>
+  );
+}
+
+// ---- the Sessions board ---------------------------------------------------------------------------
+/** A session's Project, by name; a folder that is no Project, by its last part. */
+function projectName(x: Session): string {
+  return projectOf(x)?.name ?? x.project.split('/').filter(Boolean).pop() ?? x.project;
+}
+
+/** The Sessions tab: every Claude session on the Host, grouped by Session status, Needs you first. */
+export function SessionsBoard() {
+  const list = useSessions();
+  const err = useStore(loadError);
+  useStore(projectList); // names follow the Projects list
+  useMinuteTick();
+  const bar = <AppBar title="Sessions" />;
+  if (!list) {
+    return <Page bar={bar}>{err ? <Section><p class="card">{err}</p></Section> : <SkeletonRows />}</Page>;
+  }
+  if (list.length === 0) {
+    return (
+      <Page bar={bar}>
+        <Empty icon={SquareTerminal} title="No Claude sessions"
+          body="Sessions started here, in Ghostty or in Termius appear here, with what each is doing." />
+      </Page>
+    );
+  }
+  const newest = (a: Session, b: Session) => Date.parse(b.changed) - Date.parse(a.changed);
+  return (
+    <Page bar={bar}>
+      {GROUPS.map((g) => {
+        const xs = list.filter((x) => x.status === g).sort(newest);
+        return xs.length > 0 && (
+          <Section key={g} title={STATUS[g].word}>
+            <div class="list">{xs.map((x) => <SessionRow key={x.id} x={x} title={projectName(x)} />)}</div>
+          </Section>
+        );
+      })}
+    </Page>
   );
 }
 
@@ -206,7 +306,7 @@ export function SessionScreen({ id }: { id: string }) {
   const onState = (s: TerminalState, reason?: string) => { setState(s); setWhy(reason ?? ''); };
   // The session as last seen, so an ended one keeps its Project's name in the app bar.
   const last = useRef<Session | undefined>(undefined);
-  const x = list?.find((s) => s.id === id);
+  const x = list?.find((s) => s.id === id && opens(s));
   if (x) last.current = x;
   const p = last.current && projectOf(last.current);
   const ended = state === 'ended' || (list && !x);

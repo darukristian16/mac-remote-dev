@@ -1,5 +1,5 @@
 /**
- * Navigation: four tabs, each with its own stack of screens, plus at most one open sheet.
+ * Navigation: five tabs, each with its own stack of screens, plus at most one open sheet.
  *
  * Android Back must close the sheet, else pop a screen, else return from another tab to Home, and only
  * then leave the app. So the browser history holds exactly one entry per Back step that is possible
@@ -8,11 +8,11 @@
  */
 import { Store } from './store';
 
-export type Tab = 'home' | 'projects' | 'services' | 'files';
-export const TABS: Tab[] = ['home', 'projects', 'services', 'files'];
+export type Tab = 'home' | 'sessions' | 'projects' | 'services' | 'files';
+export const TABS: Tab[] = ['home', 'sessions', 'projects', 'services', 'files'];
 
 export type Screen =
-  | { s: 'home' } | { s: 'projects' } | { s: 'services' } | { s: 'files' }
+  | { s: 'home' } | { s: 'sessions' } | { s: 'projects' } | { s: 'services' } | { s: 'files' }
   | { s: 'host' } | { s: 'licences' } | { s: 'licence'; id: string }
   | { s: 'project'; id: string } | { s: 'hidden' } | { s: 'session'; id: string };
 
@@ -28,7 +28,7 @@ export interface NavState {
 
 const initial = (): NavState => ({
   tab: 'home',
-  stacks: { home: [{ s: 'home' }], projects: [{ s: 'projects' }], services: [{ s: 'services' }], files: [{ s: 'files' }] },
+  stacks: { home: [{ s: 'home' }], sessions: [{ s: 'sessions' }], projects: [{ s: 'projects' }], services: [{ s: 'services' }], files: [{ s: 'files' }] },
   sheet: null,
   dir: 'tab',
 });

@@ -1,0 +1,9 @@
+{
+ "session_id": "5b0c2a8e-1f3d-4c6e-9a7b-2d4e6f8a0b1c",
+ "transcript_path": "{{home}}/.claude/projects/-alpha/5b0c2a8e-1f3d-4c6e-9a7b-2d4e6f8a0b1c.jsonl",
+ "cwd": "{{home}}/dev/projects/alpha",
+ "hook_event_name": "UserPromptSubmit",
+ "prompt_id": "831e3dc2-77be-4e68-ba5d-8e9ac193b79d",
+ "permission_mode": "default",
+ "prompt": "Run the shell command: touch made-by-claude.txt"
+}

@@ -290,3 +290,12 @@ main.has-action { padding-bottom: calc(var(--target) + 2 * var(--s-3)); }
   .screen-push, .screen-pop, .status-pulse, .sk, .backdrop, .sheet, .backdrop.leaving, .backdrop.leaving .sheet { animation: none !important; }
   .btn:active:not(:disabled), .key:active:not(:disabled) { transform: none; }
 }
+
+/* ---- tab badge: what waits on the owner, a bare count beside the attention shape ------------- */
+.tab-badge {
+  position: absolute; top: var(--s-1); left: calc(50% + var(--s-3)); display: inline-flex; align-items: center; gap: var(--s-1);
+  padding: 0 var(--s-1); border-radius: var(--r-pill); background: var(--surface); font: var(--t-tab); color: var(--text);
+}
+@media (min-width: 900px) {
+  .tab-badge { position: static; margin-left: auto; background: none; }
+}

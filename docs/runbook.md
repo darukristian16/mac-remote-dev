@@ -42,6 +42,7 @@ What it does, each step only if needed:
 | Console | built (`make build`), installed to `~/Library/Application Support/Console/bin/console` |
 | State folder | `~/Library/Application Support/Console/tsnet`, the `console` node's identity on the tailnet |
 | Launch agent | `~/Library/LaunchAgents/io.github.darukristian16.console.plist`, loaded so the Console runs now and at every login, restarted if it exits |
+| Claude Code hooks | the Console's hooks merged into `~/.claude/settings.json` (asked the first time; backup next to it); see §9 |
 
 Each line says `ok` (already so) or `changed`. A run that finds everything in place ends with **"Nothing changed: the Host was already set up."** Run it again whenever you are unsure, or after pulling new code: it rebuilds and restarts the Console only if the executable changed.
 
@@ -164,6 +165,12 @@ The Console runs each Claude session as the real `claude` in a tmux session of i
 2. Turn off "Help improve Claude" at https://claude.ai/settings/data-privacy-controls, so your sessions are kept 30 days on Anthropic's side and not used for training. Prompts and code still go to Anthropic's API: that is where the model runs.
 3. A folder you have never opened with Claude asks whether you trust it. The Console shows that question on the Terminal screen; answer it there.
 
+**Session status (the Sessions tab).** Every Claude session on the Host, including ones started in Ghostty or Termius, reports Working, Needs you, Done, Failed or Ended through Claude Code hooks. The setup script asks once, then merges one entry per event into `~/.claude/settings.json`; each runs `'<Console executable>' hook` in the background (`async`), so it never slows Claude down. Only the Console's own entries are touched, and a copy of the file is kept as `settings.json.console-backup-<date>` whenever it changes. `console hook` sends the event over a socket only your user can open, `~/Library/Application Support/Console/console.sock`; it prints nothing and does nothing when the Console is off. Two gaps are covered from the session's transcript, never its screen: after Esc, the transcript's "Request interrupted" line makes the session Done; a `claude` that was killed reports nothing, so a session outside the Console is Ended after two quiet hours. Status is kept in memory: after the Console restarts, a session outside it reappears with its next event. One known limit: approving a permission sends no event, so the session stays under Needs you until the approved command finishes. To take the hooks out:
+
+```sh
+"$HOME/Library/Application Support/Console/bin/console" hooks uninstall
+```
+
 ## 10. Later issues
 
 - **Menu bar item** (issue 06): its own launch agent, added to the setup script then.
@@ -185,6 +192,8 @@ Record the date and the result each time.
 
 **Claude sessions (on the Phone).** Open a Project and tap New session, This folder, Start: the Terminal screen shows Claude. Ask Claude to run `node -v` and `git status` in its Bash tool: both work (the session has your shell's PATH). Go Back: the Project lists the session as Running and the Projects row says "1 session". On the Host, `tmux ls` lists `cs-…`. Start a second one in "A new worktree": Claude works in a new git worktree. End one from its row (confirm in the sheet): it leaves the list and `tmux ls`. Rerun `scripts/setup-host.sh` after a rebuild while a session runs: the session is still listed and its Terminal screen still works.
 
+**Sessions board (on the Phone).** In Ghostty on the Host, run `claude` in any repo and send a prompt: the Sessions tab lists it under Working, then Done with Claude's last line, and its row opens nothing. Ask it to run a Bash command that needs permission: the row moves to Needs you, the Sessions tab shows a count, and the Project's row on Projects says Needs you. Press Esc while a command runs: within a few seconds the row is Done ("Interrupted"). `/exit`: the row moves to Ended. A session started from the Console shows its status too and opens its Terminal screen. Run `scripts/setup-host.sh` again: the hooks line says `ok`.
+
 | Date | Check | Result |
 |---|---|---|
 | 2026-12-07 | Setup script, first run | tmux, mosh and Screen Sharing installed or turned on, agent installed; `console` kept its tailnet identity from the existing state folder |
@@ -198,3 +207,4 @@ Record the date and the result each time.
 | 2026-12-07 | Claude sessions on the Phone (issue 04) | New session in mac-remote-dev opened the Terminal screen; a session started earlier was adopted after the Console restarted; Claude ran `node -v` (v24.19.0) and `git status` in its Bash tool |
 | 2026-12-07 | Phone key row and composer (issue 20) | ↓ ⏎ answered Claude's first-run menu; the composer sent a prompt; Claude's symbols (⏵⏵) draw with the bundled symbol font; tmux focus-events hint gone |
 | 2026-12-07 | Privacy: session absent from claude.ai (issue 04) | the Console-started mac-remote-dev session is not listed at claude.ai/code |
+| 2026-12-07 | Hooks end to end, before installing (issue 21) | real claude 2.1.337 with the installed hook shape (async) against a dev Console: start → Done, prompt → Working → Done ("hello"), permission → Needs you, Esc during the command → Done "Interrupted", `/exit` → Ended; a Console session was adopted after a restart. Found and fixed: pane ids repeat across tmux servers, so panes match only on the Console's server |
