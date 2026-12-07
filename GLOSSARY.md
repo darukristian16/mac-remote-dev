@@ -29,7 +29,7 @@ The one part we build: a service on the Host plus the web page the Phone and Lap
 _Avoid_: app, dashboard, panel, client
 
 **Project**:
-A folder on the Host in which Claude sessions run. Every repo in `~/dev/projects/` is one by default; any other folder under `~` becomes one when the owner chooses it.
+A folder on the Host in which Claude sessions run. Every repo in `~/dev/projects/` is one by default; any other folder under `~`, or `~` itself, becomes one when the owner chooses it.
 _Avoid_: repo, workspace, directory
 
 **Pinned project**:
