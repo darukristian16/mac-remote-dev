@@ -1,0 +1,278 @@
+// Package testkit is the API-seam test harness: it runs the Console's handler in process, without
+// tsnet, with external programs replaced by fakes that record their arguments and play scripts.
+//
+//	c := testkit.Start(t, testkit.Options{})
+//	c.Fakes.Script("docker", testkit.Rule{Args: []string{"ps"}, Stdout: "..."})
+//	res := c.Get(t, testkit.Phone, "/api/host")
+//	c.Fakes.Calls("docker") // [][]string of every argument list docker received
+package testkit
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/darukristian16/mac-remote-dev/internal/caller"
+	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
+	"github.com/darukristian16/mac-remote-dev/internal/server"
+)
+
+// Devices the harness knows. Laptop and Phone are on the allow-list; Stranger is a tailnet device
+// that is not. NoDevice is a request the resolver cannot place.
+const (
+	Laptop   = "laptop"
+	Phone    = "phone"
+	Stranger = "stranger"
+	NoDevice = ""
+)
+
+// DeviceHeader carries the calling device from the test client to the injected resolver.
+// It exists only in this harness; production resolves the device through tsnet.
+const DeviceHeader = "X-Testkit-Device"
+
+// Resolver reads the device from DeviceHeader.
+var Resolver = caller.ResolverFunc(func(r *http.Request) (caller.Device, error) {
+	n := r.Header.Get(DeviceHeader)
+	if n == "" {
+		return caller.Device{}, caller.ErrUnknown
+	}
+	return caller.Device{Name: n}, nil
+})
+
+// Options adjusts the Console under test.
+type Options struct {
+	SPA       fs.FS         // default: a tiny index.html plus one asset
+	Heartbeat time.Duration // default: 50ms
+}
+
+// Console is a running in-process Console.
+type Console struct {
+	URL   string
+	Fakes *Fakes
+	srv   *httptest.Server
+}
+
+// Start runs the handler on an httptest server with every external program replaced by a fake.
+func Start(t testing.TB, o Options) *Console {
+	t.Helper()
+	fk := NewFakes(t)
+	if o.SPA == nil {
+		o.SPA = fstest.MapFS{
+			"index.html":    {Data: []byte("<!DOCTYPE html><title>Console</title>")},
+			"assets/app.js": {Data: []byte("console.log(1)")},
+		}
+	}
+	if o.Heartbeat == 0 {
+		o.Heartbeat = 50 * time.Millisecond
+	}
+	h := server.New(server.Config{
+		Resolver: Resolver, Allow: []string{Laptop, Phone}, Programs: fk.Programs(),
+		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat,
+	})
+	s := httptest.NewServer(h)
+	t.Cleanup(s.Close)
+	return &Console{URL: s.URL, Fakes: fk, srv: s}
+}
+
+// Request sends a request as the given device.
+func (c *Console) Request(t testing.TB, device, method, path string, body io.Reader) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(method, c.URL+path, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if device != NoDevice {
+		req.Header.Set(DeviceHeader, device)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+// Get sends a GET as the given device.
+func (c *Console) Get(t testing.TB, device, path string) *http.Response {
+	t.Helper()
+	return c.Request(t, device, http.MethodGet, path, nil)
+}
+
+// JSON decodes a response body into v and closes it.
+func JSON(t testing.TB, res *http.Response, v any) {
+	t.Helper()
+	defer res.Body.Close()
+	if err := json.NewDecoder(res.Body).Decode(v); err != nil {
+		t.Fatalf("decode %s: %v", res.Request.URL.Path, err)
+	}
+}
+
+// Event is one server-sent event.
+type Event struct {
+	Name string
+	Data string
+}
+
+// ReadEvents reads n events from an SSE response, failing after timeout.
+func ReadEvents(t testing.TB, res *http.Response, n int, timeout time.Duration) []Event {
+	t.Helper()
+	out := make(chan []Event, 1)
+	go func() {
+		var evs []Event
+		var cur Event
+		sc := bufio.NewScanner(res.Body)
+		for sc.Scan() {
+			line := sc.Text()
+			switch {
+			case line == "":
+				if cur.Name != "" || cur.Data != "" {
+					evs = append(evs, cur)
+					cur = Event{}
+					if len(evs) == n {
+						out <- evs
+						return
+					}
+				}
+			case len(line) > 6 && line[:6] == "event:":
+				cur.Name = trim(line[6:])
+			case len(line) > 5 && line[:5] == "data:":
+				cur.Data = trim(line[5:])
+			}
+		}
+		out <- evs
+	}()
+	select {
+	case evs := <-out:
+		if len(evs) < n {
+			t.Fatalf("stream ended after %d of %d events", len(evs), n)
+		}
+		return evs
+	case <-time.After(timeout):
+		t.Fatalf("no %d events within %s", n, timeout)
+		return nil
+	}
+}
+
+func trim(s string) string {
+	if len(s) > 0 && s[0] == ' ' {
+		return s[1:]
+	}
+	return s
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fakes
+
+// Rule is one scripted result of a fake program; see cmd/fakeprog.
+type Rule struct {
+	Args    []string `json:"args,omitempty"`
+	Stdout  string   `json:"stdout,omitempty"`
+	Stderr  string   `json:"stderr,omitempty"`
+	Exit    int      `json:"exit,omitempty"`
+	DelayMS int      `json:"delay_ms,omitempty"`
+	Times   int      `json:"times,omitempty"`
+}
+
+// Fakes is a folder holding one fake per external program.
+type Fakes struct {
+	Dir string
+	t   testing.TB
+}
+
+var (
+	buildOnce sync.Once
+	fakeBin   string
+	buildErr  error
+)
+
+// FakeprogBinary builds cmd/fakeprog once per test binary and returns its path.
+func FakeprogBinary(t testing.TB) string {
+	t.Helper()
+	buildOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "fakeprog-")
+		if err != nil {
+			buildErr = err
+			return
+		}
+		fakeBin = filepath.Join(dir, "fakeprog")
+		out, err := exec.Command("go", "build", "-o", fakeBin, "github.com/darukristian16/mac-remote-dev/cmd/fakeprog").CombinedOutput()
+		if err != nil {
+			buildErr = &buildError{err: err, out: string(out)}
+		}
+	})
+	if buildErr != nil {
+		t.Fatal(buildErr)
+	}
+	return fakeBin
+}
+
+type buildError struct {
+	err error
+	out string
+}
+
+func (e *buildError) Error() string { return "build fakeprog: " + e.err.Error() + "\n" + e.out }
+
+// NewFakes creates a fresh folder with a fake for every program in hostprog.All.
+func NewFakes(t testing.TB) *Fakes {
+	t.Helper()
+	bin := FakeprogBinary(t)
+	dir := t.TempDir()
+	for _, n := range hostprog.All {
+		if err := os.Symlink(bin, filepath.Join(dir, n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &Fakes{Dir: dir, t: t}
+}
+
+// Programs configures every program to its fake.
+func (f *Fakes) Programs() hostprog.Programs { return hostprog.InDir(f.Dir) }
+
+// Script sets the rules a fake plays, replacing earlier ones and their use counts.
+func (f *Fakes) Script(name string, rules ...Rule) {
+	f.t.Helper()
+	b, _ := json.Marshal(rules)
+	if err := os.WriteFile(filepath.Join(f.Dir, name+".script.json"), b, 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+	_ = os.Remove(filepath.Join(f.Dir, name+".uses.json"))
+}
+
+// Call is one recorded run of a fake.
+type Call struct {
+	Args []string `json:"args"`
+	Dir  string   `json:"dir"`
+}
+
+// Calls returns every run of a fake, oldest first.
+func (f *Fakes) Calls(name string) []Call {
+	f.t.Helper()
+	b, err := os.ReadFile(filepath.Join(f.Dir, name+".calls.jsonl"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var calls []Call
+	dec := json.NewDecoder(bytes.NewReader(b))
+	for dec.More() {
+		var c Call
+		if err := dec.Decode(&c); err != nil {
+			f.t.Fatal(err)
+		}
+		calls = append(calls, c)
+	}
+	return calls
+}

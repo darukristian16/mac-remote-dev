@@ -129,6 +129,13 @@ Files shipped: Sans 400, Sans 600, Mono 400, Mono 600 (about 77 KB together). Th
 - **Manifest:** `name` "Console", `short_name` "Console", `display: standalone`, `background_color` `#0e0f12`, `theme_color` `#0e0f12`.
 - **Address-bar colour per theme:** two `<meta name="theme-color">` tags with `media="(prefers-color-scheme: dark)"` (`#0e0f12`) and `media="(prefers-color-scheme: light)"` (`#f4f5f8`); the manifest holds only one value.
 
+## Menu bar item (Host)
+
+- **Icon:** the pilot light as a macOS **template image** (black on transparent; macOS tints it for light and dark menu bars). **On** = ring with a filled centre; **Off** = ring with a hollow centre, the same idea as the Stopped status shape. 18pt, with @2x. Sources and PNGs live in `docs/design/assets/` (`menubar-on`, `menubar-off`).
+- **Menu, top to bottom:** a header "Console" with "On" or "Off" under it; one line of what it is using (memory, number of Remote Control servers, dev servers, Previews); "Turn Console Off" or "Turn Console On"; "Open Console"; "Start at login" (checkmark); "Quit menu bar item" (leaves the Console as it is).
+- **Turning off asks once** when something is running ("Stops 2 Remote Control servers and 1 dev server"), because Claude sessions end with it.
+- Native macOS menu styling; no custom colours.
+
 ## For the build (spec notes)
 
 - The SPA owns these tokens as CSS custom properties; components never use raw hex values.

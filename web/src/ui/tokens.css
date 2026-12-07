@@ -1,0 +1,94 @@
+/* The Console's design tokens: the one place for shared values (docs/design/DESIGN.md).
+   Components use these custom properties, never raw colour values. */
+
+@font-face { font-family: "IBM Plex Sans"; font-weight: 400; font-display: swap; src: url(/fonts/ibm-plex-sans-latin-400-normal.woff2) format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 600; font-display: swap; src: url(/fonts/ibm-plex-sans-latin-600-normal.woff2) format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 400; font-display: swap; src: url(/fonts/ibm-plex-mono-latin-400-normal.woff2) format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 600; font-display: swap; src: url(/fonts/ibm-plex-mono-latin-600-normal.woff2) format("woff2"); }
+
+:root {
+  /* Colour: dark is the default */
+  --bg: #0e0f12;
+  --surface: #16181d;
+  --surface-2: #1f2229;
+  --line: #2a2d35;
+  --text: #eceef2;
+  --text-2: #aab0bc;
+  --text-3: #858c9b;
+  --ctl-off: #6b7280;
+  --accent: #7aa2ff;
+  --accent-ink: #0b1430;
+  --ok: #4cc38a;
+  --warn: #e8b14c;
+  --bad: #f06a6a;
+  --accent-soft: rgb(122 162 255 / 0.16);
+  --ok-soft: rgb(76 195 138 / 0.14);
+  --warn-soft: rgb(232 177 76 / 0.15);
+  --bad-soft: rgb(240 106 106 / 0.15);
+  --scrim: rgb(0 0 0 / 0.5);
+  --shadow: 0 8px 30px rgb(0 0 0 / 0.45);
+  color-scheme: dark;
+
+  /* Type */
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+
+  /* Space: 4, 8, 12, 16, 20, 24, 32 */
+  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 20px; --s-6: 24px; --s-8: 32px;
+  --gutter: 16px;
+  --row: 64px;
+  --target: 48px;
+
+  /* Shape */
+  --r-sm: 12px; --r-md: 16px; --r-lg: 22px; --r-pill: 999px;
+
+  /* Icons */
+  --icon-bar: 22px; --icon-row: 18px; --icon-stroke: 1.75; --status: 14px;
+
+  /* Layout */
+  --tabbar: 68px;
+  --rail: 248px;
+  --content-max: 760px;
+
+  /* Motion */
+  --dur-press: 150ms;
+  --dur-move: 220ms;
+  --ease-enter: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-exit: cubic-bezier(0.3, 0, 0.8, 0.15);
+}
+
+/* Light: follows the phone unless the owner chose dark; or the owner chose light. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #f4f5f8; --surface: #ffffff; --surface-2: #eceef2; --line: #e1e4ea;
+    --text: #14161a; --text-2: #4c5361; --text-3: #646b78; --ctl-off: #7d8492;
+    --accent: #2f5bea; --accent-ink: #ffffff; --ok: #1a8a56; --warn: #a86b12; --bad: #cf3b3b;
+    --accent-soft: rgb(47 91 234 / 0.10); --ok-soft: rgb(26 138 86 / 0.10);
+    --warn-soft: rgb(168 107 18 / 0.12); --bad-soft: rgb(207 59 59 / 0.10);
+    --scrim: rgb(20 22 26 / 0.4); --shadow: 0 8px 30px rgb(20 22 26 / 0.14);
+    color-scheme: light;
+  }
+}
+:root[data-theme="light"] {
+  --bg: #f4f5f8; --surface: #ffffff; --surface-2: #eceef2; --line: #e1e4ea;
+  --text: #14161a; --text-2: #4c5361; --text-3: #646b78; --ctl-off: #7d8492;
+  --accent: #2f5bea; --accent-ink: #ffffff; --ok: #1a8a56; --warn: #a86b12; --bad: #cf3b3b;
+  --accent-soft: rgb(47 91 234 / 0.10); --ok-soft: rgb(26 138 86 / 0.10);
+  --warn-soft: rgb(168 107 18 / 0.12); --bad-soft: rgb(207 59 59 / 0.10);
+  --scrim: rgb(20 22 26 / 0.4); --shadow: 0 8px 30px rgb(20 22 26 / 0.14);
+  color-scheme: light;
+}
+
+/* Type roles (DESIGN.md: Type) */
+:root {
+  --t-title: 600 28px/34px var(--sans);
+  --t-title-pushed: 600 18px/24px var(--sans);
+  --t-row: 600 16px/22px var(--sans);
+  --t-body: 400 15px/22px var(--sans);
+  --t-button: 600 15px/22px var(--sans);
+  --t-meta: 400 13px/18px var(--sans);
+  --t-heading: 600 13px/18px var(--sans);
+  --t-tab: 600 12px/16px var(--sans);
+  --t-code: 400 13px/20px var(--mono);
+  --t-log: 400 12px/19px var(--mono);
+}

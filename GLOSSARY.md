@@ -32,6 +32,14 @@ _Avoid_: app, dashboard, panel, client
 A folder on the Host in which Claude sessions run. Every repo in `~/dev/projects/` is one by default; any other folder under `~`, or `~` itself, becomes one when the owner chooses it.
 _Avoid_: repo, workspace, directory
 
+**Menu bar item**:
+The Console's icon in the Host's macOS menu bar, from which the owner turns the Console on or off and sees what it is using. It runs apart from the Console so it stays when the Console is off.
+_Avoid_: tray icon, status item, menu bar app
+
+**Console off**:
+The state in which the Console and everything it started (Remote Control servers, dev servers, running Quick commands, its Previews) are stopped and stay stopped, across reboots, until the owner turns it on.
+_Avoid_: paused, disabled, sleeping
+
 **Pinned project**:
 A Project whose Remote Control server the Host keeps running, including after a reboot. Other Projects run Remote Control only while the owner has started it.
 _Avoid_: favourite, starred, always-on project
