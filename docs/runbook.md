@@ -1,0 +1,180 @@
+# Host runbook
+
+How to prepare the Host from scratch, or rebuild it. `scripts/setup-host.sh` does everything a script can do. This runbook covers the rest: the steps that need a web page, a password prompt or another device.
+
+The names below are examples. Replace them with yours:
+
+| Example | What it is |
+|---|---|
+| `my-mac-mini` | the Host's machine name on the tailnet |
+| `my-laptop`, `my-phone` | the Laptop's and Phone's machine names |
+| `tail1234` | your tailnet's DNS name (`<name>.tail1234.ts.net`) |
+| `100.64.0.1` … `100.64.0.4` | the tailnet IPs of the Host, `console`, the Laptop and the Phone |
+
+Order on a fresh Host: section 1 (before the script), 2 (the script), 3 (first login), 4 (key expiry), 5 (access rule), 6 (HTTPS), then the devices (7 to 9) and the checks (10).
+
+## 1. Before the script
+
+- macOS user account with **automatic login** (System Settings > Users & Groups > Automatically log in as) and **FileVault off**. The Console is a login agent: after a reboot it comes back only once the owner's session starts, and with FileVault on the Host would wait at the unlock screen. The script checks both and warns, but does not change them.
+- [Homebrew](https://brew.sh) and `mise` (`brew install mise`).
+- The Tailscale app, logged in to your tailnet, with the Host's machine name set (here `my-mac-mini`).
+- This repo cloned on the Host.
+
+## 2. Run the setup script
+
+In Terminal on the Host (not over a non-interactive SSH session: it may ask for your password):
+
+```sh
+scripts/setup-host.sh --allow my-laptop,my-phone
+```
+
+`--allow` takes the tailnet machine names that may use the Console. Every other device gets 403. Later runs keep the names already installed, so plain `scripts/setup-host.sh` is enough. Pass `--allow` again only to change them.
+
+What it does, each step only if needed:
+
+| Step | Result |
+|---|---|
+| tmux, mosh | installed with Homebrew |
+| Remote Login | on (SSH, port 22); needs sudo |
+| Screen Sharing | on (VNC, port 5900), the emergency way in; needs sudo |
+| FileVault, automatic login | checked only |
+| Default tmux session | session `main` started |
+| Console | built (`make build`), installed to `~/Library/Application Support/Console/bin/console` |
+| State folder | `~/Library/Application Support/Console/tsnet`, the `console` node's identity on the tailnet |
+| Launch agent | `~/Library/LaunchAgents/io.github.darukristian16.console.plist`, loaded so the Console runs now and at every login, restarted if it exits |
+
+Each line says `ok` (already so) or `changed`. A run that finds everything in place ends with **"Nothing changed: the Host was already set up."** Run it again whenever you are unsure, or after pulling new code: it rebuilds and restarts the Console only if the executable changed.
+
+If Remote Login or Screen Sharing stays off (newer macOS versions can refuse the command line), turn it on in System Settings > General > Sharing and run the script again.
+
+The script refuses to start the agent while a Console started by hand uses the same state folder: two processes on one tailnet identity fight. Stop the other one first (`kill <pid>`, as the message says).
+
+Logs: `~/Library/Logs/Console/console.log`. The agent's state: `launchctl print gui/$(id -u)/io.github.darukristian16.console`.
+
+To remove the agent:
+
+```sh
+launchctl bootout gui/$(id -u)/io.github.darukristian16.console
+rm ~/Library/LaunchAgents/io.github.darukristian16.console.plist
+```
+
+## 3. First login of the `console` node
+
+The Console joins the tailnet as its own device, `console`, through tsnet. Its identity lives in the state folder. Keep that folder: if it is lost, `console` needs a new login and gets a new tailnet IP, so the access rule in section 5 must be updated. Never point `--state-dir` at a temporary folder. The Console refuses one.
+
+On the first start the state folder is empty and the node must be logged in. Pick one way:
+
+- **Approve the login URL.** Watch the log and open the URL it prints in a browser logged in to your tailnet:
+
+  ```sh
+  tail -f ~/Library/Logs/Console/console.log
+  # ... To start this tsnet server, restart with TS_AUTHKEY set, or go to: https://login.tailscale.com/a/...
+  ```
+
+  Then wait for `serving https://console.tail1234.ts.net`.
+
+- **Use an auth key.** Create a one-off key (admin console > Settings > Keys). Before running the script, start the Console by hand once with the key, wait for the `serving` line, then stop it with Ctrl-C:
+
+  ```sh
+  TS_AUTHKEY=tskey-auth-... "$HOME/Library/Application Support/Console/bin/console" \
+    --state-dir "$HOME/Library/Application Support/Console/tsnet" --allow my-laptop,my-phone
+  ```
+
+  Never put the key in the launch agent. It is needed only once.
+
+If an old `console` machine is still in the admin console (for example after the state folder was lost), the new node registers as `console-1`. Remove the old machine, then rename the new one to `console`.
+
+## 4. Key expiry
+
+Tailscale node keys expire, by default after 180 days. When `console`'s key expires, it silently drops off the tailnet. In the admin console > Machines > `console` > ⋯, choose **Disable key expiry**.
+
+The alternative is to tag the node (tagged nodes do not expire). That needs a `tagOwners` entry and the access rule written against the tag instead of the IP.
+
+## 5. Access rule
+
+Only the Laptop and the Phone may reach `console` and the Host. That includes the Host's own ports (SSH, Screen Sharing, mosh, and the Previews that `tailscale serve` publishes on the Host's node). The Host may reach the Laptop, the Phone and itself, but not `console`. The Console has its own allow-list (`--allow`) as a second check.
+
+In the admin console > Access controls, with your devices' tailnet IPs:
+
+```json
+{
+  "hosts": {
+    "mac-mini": "100.64.0.1",
+    "console":  "100.64.0.2",
+    "laptop":   "100.64.0.3",
+    "phone":    "100.64.0.4"
+  },
+  "grants": [
+    { "src": ["laptop", "phone"], "dst": ["*"], "ip": ["*"] },
+    { "src": ["mac-mini"], "dst": ["laptop", "phone", "mac-mini"], "ip": ["*"] }
+  ],
+  "tests": [
+    { "src": "laptop", "accept": ["console:443", "mac-mini:22", "mac-mini:5900"] },
+    { "src": "phone",  "accept": ["console:443", "mac-mini:22"] },
+    { "src": "mac-mini", "deny": ["console:443"] }
+  ]
+}
+```
+
+`"ip": ["*"]` also covers mosh, which uses UDP ports 60000 to 61000 on the Host. The `tests` run when you save, so a policy that breaks access is refused. If `console` gets a new IP (section 3), update `hosts`.
+
+Check from the Host that `console` does not answer it: `curl -m 5 https://console.tail1234.ts.net` must time out.
+
+## 6. HTTPS certificates and Serve
+
+- Admin console > DNS: **MagicDNS** on and **HTTPS Certificates** enabled. The Console asks for its certificate on its first HTTPS request, so the first page load can take a few seconds.
+- Previews (a later issue) publish ports with `tailscale serve` on the Host's own node. The first `tailscale serve` on a tailnet prints a link to enable Serve: open it once.
+- Ports 443 and 8443 on the Host's node are taken by OrbStack, so Previews use other ports. The Console's own 443 is on the `console` node and does not clash.
+
+## 7. Phone (Android)
+
+1. Install Tailscale from the Play Store, log in, and leave it connected.
+2. **Turn off Android Private DNS:** Settings > Network & internet > Private DNS > Off. **Turn off Chrome Secure DNS:** Chrome > Settings > Privacy and security > Use secure DNS > off. If either is on, `*.ts.net` names do not resolve and the Console does not open.
+3. Open `https://console.tail1234.ts.net` in Chrome, then ⋮ > **Add to Home screen** > Install. The Console opens as its own app. If it says "Can't connect to the site", check that Tailscale is connected on the Phone (the VPN key icon in the status bar).
+4. **Termius with mosh**, the shell on the Phone:
+   - Keychain: generate an ed25519 key, and add its public key to `~/.ssh/authorized_keys` on the Host.
+   - New host: address `my-mac-mini` (or `my-mac-mini.tail1234.ts.net`), your macOS user name, that key.
+   - Turn on **Mosh** for the host. In its mosh server command, use the full path `/opt/homebrew/bin/mosh-server`: a non-interactive SSH session does not have Homebrew on its PATH. If mosh reports a missing UTF-8 locale, prefix it with `LANG=en_US.UTF-8`.
+   - Startup snippet: `/opt/homebrew/bin/tmux new -A -s main`, which attaches to the default session or creates it again after a reboot.
+
+## 8. Laptop (Windows)
+
+1. Install Tailscale, log in.
+2. **VS Code Remote-SSH**, for real coding on the Host:
+   - In PowerShell: `ssh-keygen -t ed25519`. Add `~\.ssh\id_ed25519.pub` to `~/.ssh/authorized_keys` on the Host.
+   - In `~\.ssh\config` on the Laptop:
+
+     ```
+     Host my-mac-mini
+       HostName my-mac-mini.tail1234.ts.net
+       User <your macOS user name>
+     ```
+
+   - Install the **Remote - SSH** extension, then Remote-SSH: Connect to Host… > `my-mac-mini`. If VS Code asks for the platform, choose macOS.
+3. The Console in a browser tab: `https://console.tail1234.ts.net`.
+4. Screen Sharing, the emergency way in: a VNC client to `my-mac-mini:5900` with your macOS user and password.
+
+## 9. Later issues
+
+- **Menu bar item** (issue 06): its own launch agent, added to the setup script then.
+- **Uninstalling Parsec** (issue 19): once the Console covers the daily jobs. Switch off the prototype's Serve port then: `tailscale serve --https=47643 off`.
+
+## 10. Manual checks
+
+Record the date and the result each time.
+
+**Setup script twice.** Run `scripts/setup-host.sh`. Run it again: the second run must end with "Nothing changed" and ask for no password.
+
+**Reboot.** Restart the Host (Apple menu > Restart) and do not touch it. Within a few minutes after the login, without logging in by hand:
+
+- `launchctl print gui/$(id -u)/io.github.darukristian16.console | grep state` shows `state = running`.
+- `~/Library/Logs/Console/console.log` has a new `serving https://console…` line.
+- The Console opens on the Phone.
+
+| Date | Check | Result |
+|---|---|---|
+| 2026-12-07 | Setup script, first run | tmux, mosh and Screen Sharing installed or turned on, agent installed; `console` kept its tailnet identity from the existing state folder |
+| 2026-12-07 | Setup script, second run | "Nothing changed: the Host was already set up.", no password asked |
+| 2026-12-07 | Console killed | launchd started it again within a second and it served again |
+| 2026-12-07 | Opened on the Phone (agent running) | Home loads, "Host OK" |
+| 2026-12-07 | Host restarted, no hand login | automatic login, agent started on its own (first run since boot); serving 18 s after boot; opened on the Phone |

@@ -4,11 +4,11 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Running the script on the Host installs and enables everything listed; running it a second time changes nothing and says so
-- [ ] The Console runs as a launchd agent and is back after a Host reboot (manual check, recorded in the runbook)
-- [ ] The runbook covers: the `console` node's first login (auth key or approving the URL in the agent log), its persistent state folder, disabling key expiry or tagging the node, the access rule allowing only Laptop and Phone to `console` and to the Host's ports, enabling Serve and HTTPS certificates, and turning off Android Private DNS and Chrome Secure DNS on the Phone
-- [ ] The runbook lists Termius with mosh and VS Code Remote-SSH setup for the Phone and Laptop
+- [x] Running the script on the Host installs and enables everything listed; running it a second time changes nothing and says so
+- [x] The Console runs as a launchd agent and is back after a Host reboot (manual check, recorded in the runbook)
+- [x] The runbook covers: the `console` node's first login (auth key or approving the URL in the agent log), its persistent state folder, disabling key expiry or tagging the node, the access rule allowing only Laptop and Phone to `console` and to the Host's ports, enabling Serve and HTTPS certificates, and turning off Android Private DNS and Chrome Secure DNS on the Phone
+- [x] The runbook lists Termius with mosh and VS Code Remote-SSH setup for the Phone and Laptop
 
 Spec: `.scratch/console/SPEC.md`.
