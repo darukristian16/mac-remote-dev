@@ -26,15 +26,13 @@ make e2e        # Playwright against the built executable, with fake Host progra
 
 ## Run
 
-On the Host, joined to your tailnet as the device `console`:
+On the Host, one re-runnable script installs what the Host needs and starts the Console at every login as a launchd agent, joined to your tailnet as the device `console`:
 
 ```sh
-bin/console \
-  --state-dir "$HOME/Library/Application Support/Console/tsnet" \
-  --allow my-laptop,my-phone
+scripts/setup-host.sh --allow my-laptop,my-phone
 ```
 
-`--allow` lists the tailnet machine names that may use the Console; every other device gets 403. On first start, approve the login URL it prints (or set `TS_AUTHKEY`). Then open `https://console.<your-tailnet>.ts.net`.
+`--allow` lists the tailnet machine names that may use the Console; every other device gets 403. Then open `https://console.<your-tailnet>.ts.net`. The steps a script cannot do (the node's first login, key expiry, the Tailscale access rule, HTTPS certificates, the Phone and Laptop) are in [`docs/runbook.md`](docs/runbook.md).
 
 For development, a loopback-only mode skips Tailscale and runs every external program from a folder of fakes:
 
@@ -53,6 +51,7 @@ cd web && npm run dev       # live-reloading page that proxies the API to it
 | `internal/hostprog` | the one seam to the Host's programs (docker, tmux, claude, launchctl, tailscale, git) |
 | `internal/testkit`, `cmd/fakeprog` | in-process test harness and fake programs that record arguments and play scripts |
 | `web/` | the TypeScript single-page app (Preact, Vite) and its Playwright tests |
+| `scripts/setup-host.sh`, `docs/runbook.md` | preparing the Host: the setup script and the manual steps |
 
 ## Licence
 
