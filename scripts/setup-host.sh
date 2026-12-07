@@ -190,6 +190,22 @@ bootstrap() {
 	done
 	fail "launchctl bootstrap $DOMAIN $PLIST failed; see $LOG_DIR/console.log"
 }
+unload() {
+	local _
+	launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+	for _ in 1 2 3 4 5 6 7 8 9 10; do loaded || return 0; sleep 1; done
+}
+# The agent must be running a few seconds after it is (re)loaded; say why if not.
+check_running() {
+	local _ info why
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		info=$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null || true)
+		printf '%s\n' "$info" | grep -q '^[[:space:]]*state = running' && return 0
+		sleep 1
+	done
+	why=$(printf '%s\n' "$info" | awk -F' = ' '/last exit (reason|code)/ { print $2; exit }' || true)
+	fail "the Console agent is not running${why:+ (last exit: $why)}; see $LOG_DIR/console.log"
+}
 
 # A Console started by hand on the same state folder would fight the agent for the tailnet identity.
 agent_pid=$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null | awk '$1 == "pid" { print $3; exit }' || true)
@@ -203,20 +219,22 @@ if [ -f "$PLIST" ] && cmp -s "$new_plist" "$PLIST"; then
 		bootstrap
 		changed "launchd agent loaded"
 	elif [ "$binary_changed" = 1 ]; then
-		launchctl kickstart -k "$DOMAIN/$LABEL"
+		# Reload, not kickstart: launchd keeps the code identity of the executable it loaded and
+		# refuses a new one at the same path (last exit reason OS_REASON_CODESIGNING).
+		unload
+		bootstrap
 		changed "Console restarted on the new executable"
 	else
 		ok "launchd agent loaded"
 	fi
 else
-	if loaded; then
-		launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-		for _ in 1 2 3 4 5 6 7 8 9 10; do loaded || break; sleep 1; done
-	fi
+	if loaded; then unload; fi
 	install -m 0644 "$new_plist" "$PLIST"
 	bootstrap
 	changed "launchd agent installed and started ($LABEL)"
 fi
+
+check_running
 
 printf '\n'
 if [ "$changes" = 0 ]; then echo "Nothing changed: the Host was already set up."; else echo "$changes change(s) made."; fi
