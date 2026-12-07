@@ -13,9 +13,10 @@ export const TABS: Tab[] = ['home', 'projects', 'services', 'files'];
 
 export type Screen =
   | { s: 'home' } | { s: 'projects' } | { s: 'services' } | { s: 'files' }
-  | { s: 'host' } | { s: 'licences' } | { s: 'licence'; id: string };
+  | { s: 'host' } | { s: 'licences' } | { s: 'licence'; id: string }
+  | { s: 'project'; id: string } | { s: 'hidden' };
 
-export type Sheet = { s: 'appearance' };
+export type Sheet = { s: 'appearance' } | { s: 'addProject' };
 
 export interface NavState {
   tab: Tab;

@@ -4,8 +4,10 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"mime"
 	"net/http"
 	"path"
 	"strings"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/darukristian16/mac-remote-dev/internal/caller"
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
+	"github.com/darukristian16/mac-remote-dev/internal/projects"
 )
 
 // Config is everything the handler depends on. Nothing in it reaches the Host except Programs.
@@ -29,6 +32,8 @@ type Config struct {
 	Version  string
 	// Heartbeat is how often /api/events sends a ping. Default 15s.
 	Heartbeat time.Duration
+	// Projects is the Projects list and its changes, kept in the central config.
+	Projects *projects.Service
 }
 
 // New returns the Console's handler. Every route goes through the caller allow-list.
@@ -40,11 +45,15 @@ func New(cfg Config) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/host", s.host)
 	mux.HandleFunc("GET /api/events", s.events)
+	mux.HandleFunc("GET /api/projects", s.listProjects)
+	mux.HandleFunc("POST /api/projects", s.changeProjects(func(p *projects.Service, path string) (projects.List, error) { return p.Add(path) }))
+	mux.HandleFunc("POST /api/projects/hide", s.changeProjects(func(p *projects.Service, path string) (projects.List, error) { return p.Hide(path) }))
+	mux.HandleFunc("POST /api/projects/show", s.changeProjects(func(p *projects.Service, path string) (projects.List, error) { return p.Show(path) }))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "No such endpoint: "+r.Method+" "+r.URL.Path)
 	})
 	mux.HandleFunc("/", s.spa)
-	return caller.Require(cfg.Allow, cfg.Resolver, securityHeaders(mux))
+	return caller.Require(cfg.Allow, cfg.Resolver, securityHeaders(jsonOnly(mux)))
 }
 
 type srv struct{ cfg Config }
@@ -130,6 +139,67 @@ func (s *srv) spa(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	_, _ = w.Write(b)
+}
+
+// jsonOnly refuses a change (any method but GET and HEAD) that is not sent as JSON from the Console's
+// own page. A form on another site, open in the Phone's browser, could otherwise post to the Console
+// as the Phone: a JSON body needs a CORS preflight, which the Console never answers.
+func jsonOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead || !strings.HasPrefix(r.URL.Path, "/api/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if o := r.Header.Get("Origin"); o != "" && o != "https://"+r.Host && o != "http://"+r.Host {
+			writeErr(w, http.StatusForbidden, "Changes are only accepted from the Console's own page.")
+			return
+		}
+		if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+			writeErr(w, http.StatusUnsupportedMediaType, "Send the change as JSON (Content-Type: application/json).")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *srv) listProjects(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Projects == nil {
+		writeErr(w, http.StatusServiceUnavailable, "Projects are not set up in this Console.")
+		return
+	}
+	l, err := s.cfg.Projects.List(r.URL.Query().Get("q"))
+	writeList(w, l, err)
+}
+
+// changeProjects reads {"path": "..."} and applies one change to the Projects list.
+func (s *srv) changeProjects(do func(*projects.Service, string) (projects.List, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.Projects == nil {
+			writeErr(w, http.StatusServiceUnavailable, "Projects are not set up in this Console.")
+			return
+		}
+		var body struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, "The request is not valid JSON: "+err.Error())
+			return
+		}
+		l, err := do(s.cfg.Projects, body.Path)
+		writeList(w, l, err)
+	}
+}
+
+func writeList(w http.ResponseWriter, l projects.List, err error) {
+	var rs *projects.Reason
+	switch {
+	case errors.As(err, &rs):
+		writeErr(w, rs.Code, rs.Msg)
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, err.Error())
+	default:
+		writeJSON(w, http.StatusOK, l)
+	}
 }
 
 func securityHeaders(next http.Handler) http.Handler {

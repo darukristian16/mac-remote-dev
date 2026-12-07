@@ -6,7 +6,7 @@
 // For local development and the Playwright tests there is a loopback-only mode that skips tsnet and
 // treats every request as one device:
 //
-//	console --dev-listen 127.0.0.1:47700 --dev-device laptop --allow laptop --bin-dir ./fakes
+//	console --dev-listen 127.0.0.1:47700 --dev-device laptop --allow laptop --bin-dir ./fakes --config .dev/config.json
 package main
 
 import (
@@ -28,7 +28,9 @@ import (
 	"tailscale.com/tsnet"
 
 	"github.com/darukristian16/mac-remote-dev/internal/caller"
+	"github.com/darukristian16/mac-remote-dev/internal/config"
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
+	"github.com/darukristian16/mac-remote-dev/internal/projects"
 	"github.com/darukristian16/mac-remote-dev/internal/server"
 	"github.com/darukristian16/mac-remote-dev/web"
 )
@@ -44,6 +46,8 @@ func main() {
 		devListen = flag.String("dev-listen", "", "skip tsnet and listen on this loopback address (development and tests only)")
 		devDevice = flag.String("dev-device", "", "with --dev-listen: the device every request comes from")
 		heartbeat = flag.Duration("heartbeat", 15*time.Second, "interval of the live stream's ping")
+		confPath  = flag.String("config", "", "the central Console config file (default: config.json next to --state-dir; required with --dev-listen)")
+		homeDir   = flag.String("home", "", "the owner's home folder, ~ (default: the current user's; tests only)")
 	)
 	flag.Parse()
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
@@ -71,6 +75,10 @@ func main() {
 	host, _ := os.Hostname()
 	host = strings.TrimSuffix(host, ".local")
 	cfg := server.Config{Allow: names, Programs: progs, SPA: spa, HostName: host, Version: version, Heartbeat: *heartbeat}
+	cfg.Projects, err = openProjects(*confPath, *stateDir, *homeDir, *devListen != "")
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -84,6 +92,47 @@ func main() {
 	if err := runTailnet(ctx, cfg, *stateDir, *hostname); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// openProjects opens the central config and the Projects list. The config defaults to the folder
+// that holds the tsnet state (~/Library/Application Support/Console/config.json), and never lives
+// in the folder of discovered repos.
+func openProjects(confPath, stateDir, home string, dev bool) (*projects.Service, error) {
+	if confPath == "" {
+		if dev {
+			return nil, errors.New("--config is required with --dev-listen: the Console config file (e.g. .dev/config.json)")
+		}
+		if stateDir == "" {
+			return nil, checkStateDir(stateDir)
+		}
+		abs, err := filepath.Abs(stateDir)
+		if err != nil {
+			return nil, err
+		}
+		confPath = filepath.Join(filepath.Dir(abs), "config.json")
+	}
+	confPath, err := filepath.Abs(confPath)
+	if err != nil {
+		return nil, err
+	}
+	if home == "" {
+		if home, err = os.UserHomeDir(); err != nil {
+			return nil, err
+		}
+	}
+	store := config.Open(confPath)
+	svc, err := projects.New(home, store)
+	if err != nil {
+		return nil, err
+	}
+	if svc.InProjectsDir(confPath) {
+		return nil, fmt.Errorf("--config %s is inside %s; keep the Console config outside every Project", confPath, svc.Dir())
+	}
+	if _, err := store.Get(); err != nil {
+		log.Printf("warning: %v", err)
+	}
+	log.Printf("config: %s", confPath)
+	return svc, nil
 }
 
 // runDev serves on a loopback address only, with every request coming from one device.

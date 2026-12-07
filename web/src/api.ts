@@ -41,6 +41,29 @@ export async function get<T>(path: string): Promise<T> {
   return (await res.json()) as T;
 }
 
+/** Sends a change as JSON. Every change returns the new state, or an error with a reason. */
+export async function post<T>(path: string, body: unknown): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method: 'POST', cache: 'no-store',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    lost();
+    throw new ApiError(0, "Can't reach the Host.");
+  }
+  if (res.status >= 502 && res.status <= 504) { lost(); throw new ApiError(res.status, "Can't reach the Host."); }
+  seen();
+  if (!res.ok) {
+    let reason = res.statusText;
+    try { reason = ((await res.json()) as { error?: string }).error ?? reason; } catch { /* not JSON */ }
+    throw new ApiError(res.status, reason);
+  }
+  return (await res.json()) as T;
+}
+
 /** Text of a static file served with the page, such as a licence. */
 export async function getText(path: string): Promise<string> {
   let res: Response;

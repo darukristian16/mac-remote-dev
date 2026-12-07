@@ -1,0 +1,246 @@
+/**
+ * Projects: every repo in ~/dev/projects, plus folders the owner added, minus hidden ones. The list,
+ * a Project's screen, the hidden Projects and the sheet that adds a folder.
+ */
+import { useEffect, useState } from 'preact/hooks';
+import { ChevronRight, EyeOff, Folder, FolderGit2, Plus, Search } from 'lucide-preact';
+import { AppBar } from './ui/AppBar';
+import { Icon } from './ui/Icon';
+import { Empty, NavRow, Page, Section } from './ui/Page';
+import { FieldError, SearchField, TextField } from './ui/Field';
+import { Sheet } from './ui/Sheet';
+import { SkeletonRows } from './ui/SkeletonRows';
+import { useHostReachable } from './ui/UnreachableBanner';
+import { ApiError, get, link, post } from './api';
+import { back, closeSheet, openSheet, push } from './nav';
+import { Store, useStore } from './store';
+
+export interface Project { id: string; name: string; path: string; added: boolean }
+export interface ProjectList { projects: Project[]; hidden: Project[] }
+
+/** The last list the Host sent; kept while the Host is unreachable. */
+export const projectList = new Store<ProjectList | null>(null);
+const loadError = new Store<string>('');
+/** The search, kept while the owner opens a Project and comes back. */
+const query = new Store<string>('');
+
+export async function loadProjects() {
+  try {
+    projectList.set(await get<ProjectList>('/api/projects'));
+    loadError.set('');
+  } catch (e) {
+    loadError.set((e as Error).message);
+  }
+}
+
+/** Sends one change; the reply is the new list. Throws the Host's reason. */
+async function change(path: '/api/projects' | '/api/projects/hide' | '/api/projects/show', target: string) {
+  projectList.set(await post<ProjectList>(path, { path: target }));
+}
+
+/** The search rule; internal/projects applies the same one to ?q=. */
+function matches(p: Project, q: string): boolean {
+  const n = q.trim().toLowerCase();
+  return n === '' || p.name.toLowerCase().includes(n);
+}
+
+/** Reads the list when a screen opens and again when the Host comes back. */
+function useProjects(): ProjectList | null {
+  const list = useStore(projectList);
+  const l = useStore(link);
+  useEffect(() => { if (l === 'online') void loadProjects(); }, [l]);
+  return list;
+}
+
+function reasonOf(e: unknown): string {
+  return e instanceof ApiError || e instanceof Error ? e.message : String(e);
+}
+
+function ProjectRow({ p }: { p: Project }) {
+  return (
+    <div class="row">
+      <button type="button" class="row-main" onClick={() => push({ s: 'project', id: p.id })}>
+        <span class="row-lead"><Icon of={p.added ? Folder : FolderGit2} /></span>
+        <span class="row-text">
+          <span class="row-title ellip">{p.name}</span>
+          <span class="row-meta mono ellip">{p.path}</span>
+        </span>
+        <Icon of={ChevronRight} class="row-chev" />
+      </button>
+    </div>
+  );
+}
+
+function AddButton({ block }: { block?: boolean }) {
+  return (
+    <button type="button" class={`btn${block ? ' btn-block' : ''}`} onClick={() => openSheet({ s: 'addProject' })}>
+      <Icon of={Plus} />Add a folder as a Project
+    </button>
+  );
+}
+
+// ---- the list -----------------------------------------------------------------------------------
+export function Projects() {
+  const list = useProjects();
+  const err = useStore(loadError);
+  const q = useStore(query);
+  const bar = <AppBar title="Projects" />;
+
+  if (!list) {
+    return <Page bar={bar}>{err ? <Section><p class="card">{err}</p></Section> : <SkeletonRows />}</Page>;
+  }
+  const shown = list.projects.filter((p) => matches(p, q));
+  return (
+    <Page bar={bar}>
+      {list.projects.length > 0 && (
+        <Section><SearchField label="Find a Project" value={q} onInput={(v) => query.set(v)} /></Section>
+      )}
+      {list.projects.length === 0 ? (
+        <Empty icon={FolderGit2} title="No Projects yet"
+          body="Repos in ~/dev/projects appear here on their own. Any other folder under ~ can be added.">
+          <AddButton />
+        </Empty>
+      ) : shown.length === 0 ? (
+        <Empty icon={Search} title={`No Project matches “${q.trim()}”`}
+          body="Any folder under ~ can be a Project: add it as one.">
+          <AddButton />
+        </Empty>
+      ) : (
+        <>
+          <Section title="All projects">
+            <div class="list">{shown.map((p) => <ProjectRow key={p.id} p={p} />)}</div>
+          </Section>
+          <Section><AddButton block /></Section>
+        </>
+      )}
+      {list.hidden.length > 0 && (
+        <Section>
+          <div class="list">
+            <NavRow icon={EyeOff} title="Hidden projects" value={String(list.hidden.length)} onClick={() => push({ s: 'hidden' })} />
+          </div>
+        </Section>
+      )}
+    </Page>
+  );
+}
+
+// ---- one Project --------------------------------------------------------------------------------
+export function ProjectScreen({ id }: { id: string }) {
+  const list = useProjects();
+  const online = useHostReachable();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const p = list?.projects.find((x) => x.id === id) ?? list?.hidden.find((x) => x.id === id);
+  const hidden = !!list?.hidden.some((x) => x.id === id);
+
+  if (!p) {
+    return (
+      <Page bar={<AppBar pushed title="Project" />}>
+        {list ? <Empty icon={FolderGit2} title="This Project is gone" body="Its folder was moved or deleted." /> : <SkeletonRows rows={2} />}
+      </Page>
+    );
+  }
+  const onHide = async () => {
+    setBusy(true); setErr('');
+    try { await change('/api/projects/hide', p.id); back(); } catch (e) { setErr(reasonOf(e)); } finally { setBusy(false); }
+  };
+  return (
+    <Page bar={<AppBar pushed title={p.name} sub={p.path} />}>
+      <Section>
+        <div class="card">
+          <div class="kv"><span>Folder</span><span class="mono">{p.path}</span></div>
+          <div class="kv"><span>Listed because</span><span>{p.added ? 'You added it' : 'It is a repo in ~/dev/projects'}</span></div>
+        </div>
+      </Section>
+      {!hidden && (
+        <Section>
+          <div class="stack">
+            <button type="button" class="btn btn-block" onClick={onHide} disabled={!online || busy} aria-busy={busy}>
+              {busy ? <><span class="spin" aria-hidden="true" /><span class="sr">Hiding</span></> : <><Icon of={EyeOff} />Hide from Projects</>}
+            </button>
+            {err && <FieldError reason={err} />}
+          </div>
+        </Section>
+      )}
+    </Page>
+  );
+}
+
+// ---- hidden Projects ----------------------------------------------------------------------------
+function HiddenRow({ p }: { p: Project }) {
+  const online = useHostReachable();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const onShow = async () => {
+    setBusy(true); setErr('');
+    try { await change('/api/projects/show', p.id); } catch (e) { setErr(reasonOf(e)); setBusy(false); }
+  };
+  return (
+    <div class="row">
+      <div class="row-main">
+        <span class="row-lead"><Icon of={p.added ? Folder : FolderGit2} /></span>
+        <div class="row-text">
+          <span class="row-title ellip">{p.name}</span>
+          <span class="row-meta mono ellip">{p.path}</span>
+          {err && <FieldError reason={err} />}
+        </div>
+      </div>
+        <span class="row-trail">
+          <button type="button" class="btn" onClick={onShow} disabled={!online || busy} aria-busy={busy}
+            aria-label={busy ? `Showing ${p.name}` : `Show ${p.name}`}>
+            {busy ? <span class="spin" aria-hidden="true" /> : 'Show'}
+          </button>
+        </span>
+    </div>
+  );
+}
+
+export function HiddenProjects() {
+  const list = useProjects();
+  return (
+    <Page bar={<AppBar pushed title="Hidden projects" />}>
+      {!list ? <SkeletonRows rows={3} />
+        : list.hidden.length === 0 ? <Empty icon={EyeOff} title="No hidden Projects" body="Projects you hide are listed here, so you can show them again." />
+        : (
+          <Section>
+            <div class="list">{list.hidden.map((p) => <HiddenRow key={p.id} p={p} />)}</div>
+          </Section>
+        )}
+    </Page>
+  );
+}
+
+// ---- add a folder -------------------------------------------------------------------------------
+export function AddProjectSheet({ open }: { open: boolean }) {
+  const online = useHostReachable();
+  const [path, setPath] = useState('~/');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  useEffect(() => { if (open) { setPath('~/'); setErr(''); setBusy(false); } }, [open]);
+
+  const onSubmit = async (e: Event) => {
+    e.preventDefault();
+    if (busy || !online) return;
+    setBusy(true); setErr('');
+    try {
+      await change('/api/projects', path);
+      query.set('');
+      closeSheet();
+    } catch (x) {
+      setErr(reasonOf(x));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Sheet title="Add a folder as a Project" open={open}>
+      <form class="sheet-form" onSubmit={onSubmit}>
+        <TextField id="add-path" label="Folder" value={path} onInput={(v) => { setPath(v); setErr(''); }} mono
+          hint="Any folder under ~, or ~ itself." error={err} enterkeyhint="go" />
+        <button type="submit" class="btn btn-primary btn-block" disabled={!online || busy} aria-busy={busy}>
+          {busy ? <><span class="spin" aria-hidden="true" /><span class="sr">Adding</span></> : 'Add'}
+        </button>
+      </form>
+    </Sheet>
+  );
+}
