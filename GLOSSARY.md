@@ -25,7 +25,7 @@ _Avoid_: user, admin, team
 ### The system
 
 **Console**:
-The one part we build: a service on the Host plus the web page the Phone and Laptop open to manage Projects, Services, files and the Host itself.
+The one part we build: a service on the Host plus the web page the Phone and Laptop open to run Claude sessions and manage Projects, Services, files and the Host itself.
 _Avoid_: app, dashboard, panel, client
 
 **Project**:
@@ -37,11 +37,11 @@ The Console's icon in the Host's macOS menu bar, from which the owner turns the 
 _Avoid_: tray icon, status item, menu bar app
 
 **Console off**:
-The state in which the Console and everything it started (Remote Control servers, dev servers, running Quick commands, its Previews) are stopped and stay stopped, across reboots, until the owner turns it on.
+The state in which the Console and everything it started (the Claude sessions it started, dev servers, running Quick commands, its Previews) are stopped and stay stopped, across reboots, until the owner turns it on.
 _Avoid_: paused, disabled, sleeping
 
 **Pinned project**:
-A Project whose Remote Control server the Host keeps running, including after a reboot. Other Projects run Remote Control only while the owner has started it.
+A Project the owner keeps at hand: listed first on Projects and shown on Home. Pinning starts and keeps nothing running.
 _Avoid_: favourite, starred, always-on project
 
 **Service**:
@@ -59,8 +59,20 @@ _Avoid_: shortcut, script, macro
 ### Kinds of work
 
 **Claude session**:
-One running Claude Code conversation on the Host, tied to a project directory, that the owner steers.
+One Claude Code conversation on the Host, tied to a Project, that the owner steers. It runs as the real `claude` CLI; the Console runs it in a window of its tmux session, or sees it through hooks when it was started elsewhere (Ghostty, Termius). A Project can have several.
 _Avoid_: agent, chat, task, job
+
+**Session status**:
+Where a Claude session stands, in four words: **Working** (Claude is acting), **Needs you** (a permission prompt or a question is waiting), **Done** (Claude finished and waits for the next prompt), **Failed** (the turn ended on an error). A session that is no longer running is **Ended** and can be resumed.
+_Avoid_: state, idle, busy, blocked
+
+**Sessions board**:
+The Console's Sessions tab: every Claude session on the Host grouped by Session status, Needs you first.
+_Avoid_: dashboard, task list, queue
+
+**Terminal screen**:
+The Console screen that shows one Console-started Claude session as a terminal, with a key bar and a composer for typing on the Phone. It only ever runs Claude, never a bare shell.
+_Avoid_: console (that is the whole product), shell, web terminal
 
 **Check-and-steer**:
 Seeing what a Claude session or service is doing and nudging it: reading output, answering prompts, approving, restarting, reading logs.
