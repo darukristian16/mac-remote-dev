@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/darukristian/mac-remote-dev/internal/hostprog"
-	"github.com/darukristian/mac-remote-dev/internal/testkit"
+	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
+	"github.com/darukristian16/mac-remote-dev/internal/testkit"
 )
 
 // Every route the Console serves, page files included.

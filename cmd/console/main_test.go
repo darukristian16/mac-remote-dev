@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/darukristian/mac-remote-dev/internal/server"
+	"github.com/darukristian16/mac-remote-dev/internal/server"
 )
 
 func TestStateDirMustBePersistent(t *testing.T) {

@@ -1,4 +1,4 @@
-module github.com/darukristian/mac-remote-dev
+module github.com/darukristian16/mac-remote-dev
 
 go 1.27.4
 

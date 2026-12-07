@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/darukristian/mac-remote-dev/internal/caller"
-	"github.com/darukristian/mac-remote-dev/internal/hostprog"
+	"github.com/darukristian16/mac-remote-dev/internal/caller"
+	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 )
 
 // Config is everything the handler depends on. Nothing in it reaches the Host except Programs.

@@ -27,10 +27,10 @@ import (
 
 	"tailscale.com/tsnet"
 
-	"github.com/darukristian/mac-remote-dev/internal/caller"
-	"github.com/darukristian/mac-remote-dev/internal/hostprog"
-	"github.com/darukristian/mac-remote-dev/internal/server"
-	"github.com/darukristian/mac-remote-dev/web"
+	"github.com/darukristian16/mac-remote-dev/internal/caller"
+	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
+	"github.com/darukristian16/mac-remote-dev/internal/server"
+	"github.com/darukristian16/mac-remote-dev/web"
 )
 
 var version = "dev" // set with -ldflags "-X main.version=..."

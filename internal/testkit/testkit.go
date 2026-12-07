@@ -23,9 +23,9 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/darukristian/mac-remote-dev/internal/caller"
-	"github.com/darukristian/mac-remote-dev/internal/hostprog"
-	"github.com/darukristian/mac-remote-dev/internal/server"
+	"github.com/darukristian16/mac-remote-dev/internal/caller"
+	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
+	"github.com/darukristian16/mac-remote-dev/internal/server"
 )
 
 // Devices the harness knows. Laptop and Phone are on the allow-list; Stranger is a tailnet device
@@ -205,7 +205,7 @@ func FakeprogBinary(t testing.TB) string {
 			return
 		}
 		fakeBin = filepath.Join(dir, "fakeprog")
-		out, err := exec.Command("go", "build", "-o", fakeBin, "github.com/darukristian/mac-remote-dev/cmd/fakeprog").CombinedOutput()
+		out, err := exec.Command("go", "build", "-o", fakeBin, "github.com/darukristian16/mac-remote-dev/cmd/fakeprog").CombinedOutput()
 		if err != nil {
 			buildErr = &buildError{err: err, out: string(out)}
 		}
