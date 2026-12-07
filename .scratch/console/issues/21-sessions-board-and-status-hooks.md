@@ -1,0 +1,16 @@
+# 21: Sessions board and status hooks
+
+**What to build:** A Sessions tab lists every Claude session on the Host, grouped by Session status (Needs you first, then Working, Done, Failed; Ended under them), each with Project, mode, what it is doing or its last message, and age, live over SSE. Status comes from Claude Code hooks: the setup script merges `command` hooks running `console hook` into `~/.claude/settings.json` (backup first, idempotent, owner asked before the first run), so sessions started in Ghostty or Termius appear too. Project rows show their session count and whether one needs the owner.
+
+**Blocked by:** 04
+
+**Status:** ready-for-agent
+
+- [ ] Verify first: a `command` hook inherits `$TMUX_PANE`; `async` hooks with a short timeout never delay Claude
+- [ ] `console hook` forwards the event plus `$TMUX_PANE` over the Host-only local endpoint, prints nothing and exits 0 always (Console off, bad input, `PermissionRequest`)
+- [ ] Event → status mapping as in the spec; fallbacks for interrupt (no `Stop`) and kill (no `SessionEnd`) using pane state and transcript age
+- [ ] Setup merges only the Console's entries, keeps a backup, a second run changes nothing, and an uninstall path removes them
+- [ ] Sessions tab (fifth tab) with status shapes and words; Ghostty sessions show but open no Terminal screen
+- [ ] API-seam tests feed recorded hook events through `console hook`; Playwright test for the board
+
+Spec: `.scratch/console/SPEC.md`.

@@ -1,6 +1,6 @@
 /**
  * Projects: every repo in ~/dev/projects, plus folders the owner added, minus hidden ones. The list,
- * a Project's screen, the hidden Projects and the sheet that adds a folder.
+ * a Project's screen with its Claude sessions, the hidden Projects and the sheet that adds a folder.
  */
 import { useEffect, useState } from 'preact/hooks';
 import { ChevronRight, EyeOff, Folder, FolderGit2, Plus, Search } from 'lucide-preact';
@@ -10,12 +10,14 @@ import { Empty, NavRow, Page, Section } from './ui/Page';
 import { FieldError, SearchField, TextField } from './ui/Field';
 import { Sheet } from './ui/Sheet';
 import { SkeletonRows } from './ui/SkeletonRows';
+import { StatusLabel } from './ui/StatusShape';
 import { useHostReachable } from './ui/UnreachableBanner';
-import { ApiError, get, link, post } from './api';
+import { ApiError, get, link, post, projectsChanged } from './api';
 import { back, closeSheet, openSheet, push } from './nav';
 import { Store, useStore } from './store';
+import { NewSessionAction, ProjectSessions, useSessions } from './sessions';
 
-export interface Project { id: string; name: string; path: string; added: boolean }
+export interface Project { id: string; name: string; path: string; added: boolean; git: boolean }
 export interface ProjectList { projects: Project[]; hidden: Project[] }
 
 /** The last list the Host sent; kept while the Host is unreachable. */
@@ -44,11 +46,12 @@ function matches(p: Project, q: string): boolean {
   return n === '' || p.name.toLowerCase().includes(n);
 }
 
-/** Reads the list when a screen opens and again when the Host comes back. */
+/** Reads the list when a screen opens, when the Host comes back, and when the Host says it changed. */
 function useProjects(): ProjectList | null {
   const list = useStore(projectList);
   const l = useStore(link);
-  useEffect(() => { if (l === 'online') void loadProjects(); }, [l]);
+  const changed = useStore(projectsChanged);
+  useEffect(() => { if (l === 'online') void loadProjects(); }, [l, changed]);
   return list;
 }
 
@@ -56,14 +59,17 @@ function reasonOf(e: unknown): string {
   return e instanceof ApiError || e instanceof Error ? e.message : String(e);
 }
 
-function ProjectRow({ p }: { p: Project }) {
+/** A Project: its running Claude sessions as a status, or its folder when none runs. */
+function ProjectRow({ p, n }: { p: Project; n: number }) {
   return (
     <div class="row">
       <button type="button" class="row-main" onClick={() => push({ s: 'project', id: p.id })}>
         <span class="row-lead"><Icon of={p.added ? Folder : FolderGit2} /></span>
         <span class="row-text">
           <span class="row-title ellip">{p.name}</span>
-          <span class="row-meta mono ellip">{p.path}</span>
+          {n > 0
+            ? <span class="row-meta"><StatusLabel status="running" word={n === 1 ? '1 session' : `${n} sessions`} /></span>
+            : <span class="row-meta mono ellip">{p.path}</span>}
         </span>
         <Icon of={ChevronRight} class="row-chev" />
       </button>
@@ -84,6 +90,7 @@ export function Projects() {
   const list = useProjects();
   const err = useStore(loadError);
   const q = useStore(query);
+  const sessions = useSessions();
   const bar = <AppBar title="Projects" />;
 
   if (!list) {
@@ -108,7 +115,7 @@ export function Projects() {
       ) : (
         <>
           <Section title="All projects">
-            <div class="list">{shown.map((p) => <ProjectRow key={p.id} p={p} />)}</div>
+            <div class="list">{shown.map((p) => <ProjectRow key={p.id} p={p} n={sessions?.filter((x) => x.project === p.id).length ?? 0} />)}</div>
           </Section>
           <Section><AddButton block /></Section>
         </>
@@ -145,7 +152,8 @@ export function ProjectScreen({ id }: { id: string }) {
     try { await change('/api/projects/hide', p.id); back(); } catch (e) { setErr(reasonOf(e)); } finally { setBusy(false); }
   };
   return (
-    <Page bar={<AppBar pushed title={p.name} sub={p.path} />}>
+    <Page bar={<AppBar pushed title={p.name} sub={p.path} />} action={<NewSessionAction p={p} />}>
+      <ProjectSessions p={p} />
       <Section>
         <div class="card">
           <div class="kv"><span>Folder</span><span class="mono">{p.path}</span></div>

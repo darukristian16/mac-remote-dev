@@ -156,12 +156,20 @@ Check from the Host that `console` does not answer it: `curl -m 5 https://consol
 3. The Console in a browser tab: `https://console.tail1234.ts.net`.
 4. Screen Sharing, the emergency way in: a VNC client to `my-mac-mini:5900` with your macOS user and password.
 
-## 9. Later issues
+## 9. Claude sessions
+
+The Console runs each Claude session as the real `claude` in a tmux session of its own, `cs-<first 8 characters of its id>`, started with your login shell so Claude gets your full environment (ADR 0006). Remote Control is not used, so no copy of the transcript is kept for claude.ai. List them with `tmux ls`; attach to one from any terminal with `tmux attach -t cs-…` (the Phone, the Laptop and the terminal all see the same screen). Quitting Claude closes its tmux session; there is no shell behind it. Once per Host, in a terminal on the Host (at the Host, or Termius from the Phone or Laptop):
+
+1. Log in to Claude Code with a subscription account (`claude`, then `/login`).
+2. Turn off "Help improve Claude" at https://claude.ai/settings/data-privacy-controls, so your sessions are kept 30 days on Anthropic's side and not used for training. Prompts and code still go to Anthropic's API: that is where the model runs.
+3. A folder you have never opened with Claude asks whether you trust it. The Console shows that question on the Terminal screen; answer it there.
+
+## 10. Later issues
 
 - **Menu bar item** (issue 06): its own launch agent, added to the setup script then.
 - **Uninstalling Parsec** (issue 19): once the Console covers the daily jobs. Switch off the prototype's Serve port then: `tailscale serve --https=47643 off`.
 
-## 10. Manual checks
+## 11. Manual checks
 
 Record the date and the result each time.
 
@@ -175,6 +183,8 @@ Record the date and the result each time.
 
 **Projects list (on the Phone).** The Projects tab lists every repo in `~/dev/projects`. Search narrows it by name; a name that matches nothing shows "No Project matches …". Add `~/Downloads` (or another folder) and `~`; hide one repo from its Project screen. Rerun `scripts/setup-host.sh` (it restarts the Console when the executable changed): the added folders and the hidden repo are as you left them, and Hidden projects can show the repo again.
 
+**Claude sessions (on the Phone).** Open a Project and tap New session, This folder, Start: the Terminal screen shows Claude. Ask Claude to run `node -v` and `git status` in its Bash tool: both work (the session has your shell's PATH). Go Back: the Project lists the session as Running and the Projects row says "1 session". On the Host, `tmux ls` lists `cs-…`. Start a second one in "A new worktree": Claude works in a new git worktree. End one from its row (confirm in the sheet): it leaves the list and `tmux ls`. Rerun `scripts/setup-host.sh` after a rebuild while a session runs: the session is still listed and its Terminal screen still works.
+
 | Date | Check | Result |
 |---|---|---|
 | 2026-12-07 | Setup script, first run | tmux, mosh and Screen Sharing installed or turned on, agent installed; `console` kept its tailnet identity from the existing state folder |
@@ -184,3 +194,7 @@ Record the date and the result each time.
 | 2026-12-07 | Host restarted, no hand login | automatic login, agent started on its own (first run since boot); serving 18 s after boot; opened on the Phone |
 | 2026-12-07 | Setup script after a rebuild (issue 03 merged) | first try: the agent was only kickstarted and launchd refused the new executable (`last exit reason = OS_REASON_CODESIGNING`), Console down; the script now unloads and reloads the agent and checks it is running. Rerun: new executable running and serving; the run after it said "Nothing changed" |
 | 2026-12-07 | Projects list on the Phone | every repo in ~/dev/projects listed (long paths cut with …); ~/Downloads and ~ added; a repo hidden and shown again from Hidden projects |
+| 2026-12-07 | Old Remote Control stopped before installing issue 04 | `rc-mac-remote-dev` window killed; no `claude remote-control` process left |
+| 2026-12-07 | Claude sessions on the Phone (issue 04) | New session in mac-remote-dev opened the Terminal screen; a session started earlier was adopted after the Console restarted; Claude ran `node -v` (v24.19.0) and `git status` in its Bash tool |
+| 2026-12-07 | Phone key row and composer (issue 20) | ↓ ⏎ answered Claude's first-run menu; the composer sent a prompt; Claude's symbols (⏵⏵) draw with the bundled symbol font; tmux focus-events hint gone |
+| 2026-12-07 | Privacy: session absent from claude.ai (issue 04) | the Console-started mac-remote-dev session is not listed at claude.ai/code |

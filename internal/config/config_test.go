@@ -51,8 +51,25 @@ func TestGetReturnsACopy(t *testing.T) {
 
 func TestNewerVersionIsRefused(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.json")
-	os.WriteFile(p, []byte(`{"version": 2}`), 0o600)
+	os.WriteFile(p, []byte(`{"version": 3}`), 0o600)
 	if _, err := Open(p).Get(); err == nil || !strings.Contains(err.Error(), "newer than this Console") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestOlderFilesAreRead(t *testing.T) {
+	for _, old := range []string{
+		`{"version":1,"projects":{"added":["/a"],"hidden":[]}}`,
+		`{"version":2,"projects":{"added":["/a"],"hidden":[],"spawn":{"/a":"worktree"}}}`, // Remote Control's spawn mode, no longer read
+	} {
+		p := filepath.Join(t.TempDir(), "config.json")
+		os.WriteFile(p, []byte(old), 0o600)
+		if _, err := Open(p).Update(func(f *File) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		f, err := Open(p).Get()
+		if err != nil || f.Version != 2 || len(f.Projects.Added) != 1 || f.Projects.Added[0] != "/a" {
+			t.Fatalf("%s reopened: %+v, %v", old, f, err)
+		}
 	}
 }

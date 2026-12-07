@@ -2,7 +2,7 @@
 
 Turning an always-on Mac mini (the **Host**) into the one place where development happens, reached from a Windows **Laptop** and an Android **Phone** over [Tailscale](https://tailscale.com), without streaming a remote desktop.
 
-Most of the job is done by tools that already exist: Claude Code Remote Control for Claude sessions, VS Code Remote-SSH on the Laptop, and Termius with mosh and tmux on the Phone. The one piece built here is the **Console**: a small Go executable on the Host that joins the tailnet as its own device and serves a phone-first web app for Projects, Services, files, git, Quick commands and Host health.
+Part of the job is done by tools that already exist: VS Code Remote-SSH on the Laptop, and Termius with mosh and tmux on the Phone. The one piece built here is the **Console**: a small Go executable on the Host that joins the tailnet as its own device and serves a phone-first web app that runs Claude Code sessions in a terminal (no Remote Control, so no copy of the transcript is kept for claude.ai) with a board of every session's status, and manages Projects, Services, files, git, Quick commands and Host health.
 
 Status: early. The first slice is the bare Console: the app shell, the access check and the test seams. See `.scratch/console/issues/` for the plan.
 
@@ -55,4 +55,4 @@ cd web && npm run dev       # live-reloading page that proxies the API to it
 
 ## Licence
 
-MIT, see `LICENSE`. The bundled IBM Plex fonts are under the SIL Open Font License 1.1 and the Lucide icons under the ISC License; both texts ship in `web/public/licenses/` and are served by the Console at `/licenses/`.
+MIT, see `LICENSE`. The bundled IBM Plex fonts and the Noto Sans Symbols 2 subset are under the SIL Open Font License 1.1, the Lucide icons under the ISC License and xterm.js under the MIT License; the texts ship in `web/public/licenses/` and are served by the Console at `/licenses/`.

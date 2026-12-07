@@ -23,3 +23,14 @@ The owner approved the merged design, **Gestures** variant:
 
 - **Design and branding.** The owner approved the structure and interactions but wants a dedicated design and branding pass (identity, colour, type, iconography, motion) before or alongside the first build slice. The prototype's tokens (dark/light, one accent, status colours) are a starting point, not the brand.
 - Gestures and Android Back behaviour were only checked in a desktop headless browser; verify them on the Phone in the first build slice.
+
+## Amendment (2026-12-07, ADR 0006)
+
+Claude sessions now run inside the Console. Changes to the approved layout, to be designed and approved through the UI process before they are built:
+
+- **Navigation**: five bottom tabs, Home · Sessions · Projects · Services · Files.
+- **Sessions** (new): the Sessions board, every Claude session grouped by Session status (Needs you, Working, Done, Failed; Ended under them), with a "New session" bottom bar. Tapping a Console-started session opens its Terminal screen.
+- **Terminal screen** (new): the session's terminal, a key bar and a composer above the tabs.
+- **Home**: sessions that need the owner join the "Needs you" cards, with Open as their action.
+- **Projects**: the Remote Control switch is replaced by the Project's session count and status; the Project screen lists its sessions (and past ones with Resume) instead of Remote Control and spawn mode; its bottom bar is "New session". Swipe actions become Pin, New session.
+- **Files**: "Start Claude here" starts a session in that folder.

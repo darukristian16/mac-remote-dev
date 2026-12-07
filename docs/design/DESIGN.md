@@ -50,10 +50,10 @@ Four statuses, each a shape, a colour and a word. Shapes are a small **custom SV
 
 | Status | Shape | Colour | Words used |
 |---|---|---|---|
-| Running | filled circle | `--ok` | Running, up 3 days, Remote Control on, Host OK |
-| Needs attention | filled triangle | `--warn` | Unhealthy, Disk 91%, Signed out |
-| Failed | filled octagon with a cut-out × | `--bad` | Crashed, Exited (1), Unreachable |
-| Stopped | hollow ring | `--text-3` | Stopped, Off |
+| Running | filled circle | `--ok` | Running, up 3 days, Host OK; Claude sessions: Working, Done |
+| Needs attention | filled triangle | `--warn` | Unhealthy, Disk 91%, Signed out, Needs you |
+| Failed | filled octagon with a cut-out × | `--bad` | Crashed, Exited (1), Unreachable, Failed |
+| Stopped | hollow ring | `--text-3` | Stopped, Off, Ended |
 
 - The word is always visible next to the shape in rows and headers. Only the tab-bar badge may be a bare count.
 - Busy (an action in progress) is a spinner in the action's own button, not a status.
@@ -96,7 +96,7 @@ Files shipped: Sans 400, Sans 600, Mono 400, Mono 600 (about 77 KB together). Th
 | Services | `boxes` (a Compose group), `container` (one container) |
 | Files | `folder`, `file-code` |
 | Host health | `server`, `cpu`, `memory-stick`, `hard-drive` |
-| Remote Control / Claude session | `radio` |
+| Sessions tab / Claude session | `square-terminal` |
 | Pin | `pin` / `pin-off` |
 | Quick command | `zap` |
 | Preview | `globe`, `external-link` |
@@ -132,12 +132,12 @@ Files shipped: Sans 400, Sans 600, Mono 400, Mono 600 (about 77 KB together). Th
 ## Menu bar item (Host)
 
 - **Icon:** the pilot light as a macOS **template image** (black on transparent; macOS tints it for light and dark menu bars). **On** = ring with a filled centre; **Off** = ring with a hollow centre, the same idea as the Stopped status shape. 18pt, with @2x. Sources and PNGs live in `docs/design/assets/` (`menubar-on`, `menubar-off`).
-- **Menu, top to bottom:** a header "Console" with "On" or "Off" under it; one line of what it is using (memory, number of Remote Control servers, dev servers, Previews); "Turn Console Off" or "Turn Console On"; "Open Console"; "Start at login" (checkmark); "Quit menu bar item" (leaves the Console as it is).
-- **Turning off asks once** when something is running ("Stops 2 Remote Control servers and 1 dev server"), because Claude sessions end with it.
+- **Menu, top to bottom:** a header "Console" with "On" or "Off" under it; one line of what it is using (memory, number of Claude sessions, dev servers, Previews); "Turn Console Off" or "Turn Console On"; "Open Console"; "Start at login" (checkmark); "Quit menu bar item" (leaves the Console as it is).
+- **Turning off asks once** when something is running ("Ends 2 Claude sessions and stops 1 dev server"), because the Claude sessions the Console started end with it.
 - Native macOS menu styling; no custom colours.
 
 ## For the build (spec notes)
 
 - The SPA owns these tokens as CSS custom properties; components never use raw hex values.
-- The executable must ship the OFL licence (IBM Plex) and ISC licence (Lucide) with the bundled files.
+- The executable must ship the OFL licences (IBM Plex, Noto Sans Symbols 2), the ISC licence (Lucide) and the MIT licence (xterm.js) with the bundled files.
 - Verify on the Phone: on the **Services tab** (the first screen shows all four statuses), the owner names the status of five Services in under 5 seconds, in dark, in light and with Android's "Simulate colour space: Deuteranomaly" on (see the research doc).

@@ -30,6 +30,8 @@ button:disabled { cursor: not-allowed; }
 }
 .btn-primary { background: var(--accent); color: var(--accent-ink); }
 .btn-block { display: flex; width: 100%; }
+/* red only inside a confirmation sheet, never as the first tap (DESIGN.md); the on-colour ink is the accent's, dark on dark and white on light */
+.btn-danger { background: var(--bad); color: var(--accent-ink); }
 .btn:disabled { opacity: 0.45; }
 .btn:active:not(:disabled) { transform: scale(0.98); }
 .iconbtn {
@@ -42,7 +44,7 @@ button:disabled { cursor: not-allowed; }
   border: 2px solid currentColor; border-right-color: transparent; animation: spin 0.7s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
-.spin-sm { width: 12px; height: 12px; }
+.spin-sm { width: var(--spin-sm); height: var(--spin-sm); }
 
 /* ---- status shapes and the pilot light ------------------------------------------------------- */
 .status { width: var(--status); height: var(--status); flex: none; }
@@ -104,6 +106,8 @@ button.row-main:active { background: var(--surface-2); }
 .kv > :first-child { color: var(--text-2); }
 .kv > :last-child { font-weight: 600; min-width: 0; text-align: right; overflow-wrap: anywhere; }
 .kv > .mono { font: var(--t-code); }
+.divide { border-top: 1px solid var(--line); padding-top: var(--s-3); }
+.card > p { margin: 0; }
 
 .empty { align-items: center; text-align: center; padding: var(--s-8) var(--s-5); gap: var(--s-2); }
 .empty-ic { width: 56px; height: 56px; border-radius: var(--r-md); display: grid; place-items: center; background: var(--surface-2); color: var(--text-2); margin-bottom: var(--s-1); }
@@ -112,10 +116,49 @@ button.row-main:active { background: var(--surface-2); }
 
 .prose { margin: 0; padding: var(--s-4); background: var(--surface); border-radius: var(--r-md); font: var(--t-log); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 
+/* a live terminal: its screen's content area is exactly the space between the app bar and the tab bar
+   (1px: the pushed app bar's bottom border, written as 1px there); the terminal takes what the banner
+   and section margin leave */
+main:has(.term) {
+  display: flex; flex-direction: column;
+  height: calc(100dvh - var(--row) - 1px - var(--tabbar) - var(--s-6) - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+}
+.term-fill, .term-fill > .section { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.term { flex: 1; min-height: 0; padding: var(--s-2); background: var(--surface); border-radius: var(--r-md); overflow: hidden; }
+.term .xterm { height: 100%; }
+/* under it on a touch screen: the keys a phone keyboard lacks, and a composer */
+.termbar { display: none; }
+@media (pointer: coarse) {
+  .termbar {
+    flex: none; display: flex; flex-direction: column; gap: var(--s-2); margin-top: var(--s-3);
+    padding: var(--s-3) var(--gutter); background: var(--bg); border-top: 1px solid var(--line);
+  }
+}
+.keys { display: flex; gap: var(--s-1); }
+.key {
+  flex: 1; min-width: 0; min-height: var(--target); display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; border: none; border-radius: var(--r-sm); background: var(--surface-2); color: var(--text); font: var(--t-button);
+  transition: transform var(--dur-press) var(--ease-enter);
+}
+.key:disabled { opacity: 0.45; }
+.key:active:not(:disabled) { transform: scale(0.98); }
+.compose { display: flex; gap: var(--s-2); }
+.compose .field { flex: 1; min-width: 0; }
+/* on a touch screen the bar sits on the tab bar, as the bottom action bar does: no page padding under it */
+@media (pointer: coarse) {
+  body:has(main .term) { padding-bottom: calc(var(--tabbar) + env(safe-area-inset-bottom)); }
+  main:has(.term) { height: calc(100dvh - var(--row) - 1px - var(--tabbar) - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+}
+/* the phone keyboard is open while typing on the Terminal screen: the tab bar steps aside */
+body.kb-open:has(main .term) { padding-bottom: 0; }
+body.kb-open .tabbar { display: none; }
+body.kb-open main:has(.term) { height: calc(100dvh - var(--row) - 1px - env(safe-area-inset-top)); }
+
 /* segmented control */
 .seg { display: flex; gap: var(--s-1); padding: var(--s-1); border-radius: var(--r-md); background: var(--surface-2); }
 .seg button { flex: 1; min-height: var(--target); display: inline-flex; align-items: center; justify-content: center; gap: var(--s-2); border: none; border-radius: var(--r-sm); background: none; font: var(--t-button); color: var(--text-2); }
 .seg button[aria-pressed="true"] { background: var(--surface); color: var(--text); }
+.seg button:disabled { opacity: 0.45; }
 
 /* ---- fields ----------------------------------------------------------------------------------- */
 .field {
@@ -132,6 +175,7 @@ button.row-main:active { background: var(--surface-2); }
 .field-wrap > p { margin: 0; }
 .field-label { font: var(--t-heading); color: var(--text-2); }
 .field-err { display: flex; align-items: flex-start; gap: var(--s-2); margin: 0; font: var(--t-meta); color: var(--text); }
+.field-err > span { white-space: pre-line; overflow-wrap: anywhere; }
 .field-err .status { margin-top: calc((1lh - var(--status)) / 2); }
 .search { position: relative; display: block; }
 .search-ic { position: absolute; left: var(--s-4); top: 50%; transform: translateY(-50%); color: var(--text-3); pointer-events: none; }
@@ -175,6 +219,14 @@ button.row-main:active { background: var(--surface-2); }
 .tab[aria-current="page"] { color: var(--text); }
 .tab[aria-current="page"] .tab-ind { background: var(--accent-soft); color: var(--accent); }
 .wordmark { display: none; }
+
+/* ---- bottom bar: the screen's main action, above the tabs ----------------------------------- */
+.actionbar {
+  position: fixed; left: 0; right: 0; z-index: 35; bottom: calc(var(--tabbar) + env(safe-area-inset-bottom));
+  display: flex; padding: var(--s-3) var(--gutter); background: var(--bg); border-top: 1px solid var(--line);
+}
+.actionbar > .btn { flex: 1; }
+main.has-action { padding-bottom: calc(var(--target) + 2 * var(--s-3)); }
 
 /* ---- sheet ------------------------------------------------------------------------------------ */
 .backdrop {
@@ -220,6 +272,10 @@ button.row-main:active { background: var(--surface-2); }
   .tab[aria-current="page"] .tab-ind { background: none; }
   .tab-ind { width: 32px; }
     .wordmark { display: flex; align-items: center; gap: var(--s-3); min-height: 44px; padding: 0 var(--s-2) var(--s-3); font: 600 17px var(--mono); color: var(--text); }
+  /* the button is as wide as the centred content and centred the same way, scrollbar or not */
+  main:has(.term) { height: calc(100dvh - var(--row) - 1px - var(--s-8)); }
+  .actionbar { left: var(--rail); bottom: 0; justify-content: center; padding: var(--s-4) var(--gutter); }
+  .actionbar > .btn { flex: 0 1 calc(var(--content-max) - 2 * var(--gutter)); }
   .backdrop { align-items: center; justify-content: center; }
   .sheet { width: 560px; border-radius: var(--r-lg); }
   .sheet-grab { display: none; }
@@ -232,5 +288,5 @@ button.row-main:active { background: var(--surface-2); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
   .screen-push, .screen-pop, .status-pulse, .sk, .backdrop, .sheet, .backdrop.leaving, .backdrop.leaving .sheet { animation: none !important; }
-  .btn:active:not(:disabled) { transform: none; }
+  .btn:active:not(:disabled), .key:active:not(:disabled) { transform: none; }
 }

@@ -5,6 +5,7 @@ import './ui/ui.css';
 import { Shell } from './ui/Shell';
 import { AppearanceSheet, renderScreen, screenKey } from './screens';
 import { AddProjectSheet } from './projects';
+import { EndSessionSheet, NewSessionSheet } from './sessions';
 import { current, nav, startNav, type Sheet } from './nav';
 import { connect } from './api';
 import { useStore } from './store';
@@ -28,8 +29,11 @@ function App() {
   // A sheet stays mounted while it plays its closing motion.
   const lastSheet = useRef<Sheet | null>(null);
   if (n.sheet) lastSheet.current = n.sheet;
-  const sheet = lastSheet.current?.s === 'appearance' ? <AppearanceSheet open={!!n.sheet} />
-    : lastSheet.current?.s === 'addProject' ? <AddProjectSheet open={!!n.sheet} /> : null;
+  const ls = lastSheet.current;
+  const sheet = ls?.s === 'appearance' ? <AppearanceSheet open={!!n.sheet} />
+    : ls?.s === 'addProject' ? <AddProjectSheet open={!!n.sheet} />
+    : ls?.s === 'newSession' ? <NewSessionSheet open={!!n.sheet} path={ls.path} />
+    : ls?.s === 'endSession' ? <EndSessionSheet open={!!n.sheet} id={ls.id} /> : null;
 
   return (
     <Shell tab={n.tab} screenKey={key} dir={n.dir} sheet={sheet}>

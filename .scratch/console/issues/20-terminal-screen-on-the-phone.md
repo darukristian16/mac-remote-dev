@@ -1,0 +1,18 @@
+# 20: Terminal screen on the Phone
+
+**What to build:** The Terminal screen becomes comfortable on the Phone: a key bar (owner's choice 2026-12-07: Esc, Tab, Shift+Tab, ↑, ↓, Ctrl+C, Enter, 48px each; ← → dropped, the composer edits text), a native composer field with Send and Insert (dictation works; avoids xterm.js composition bugs on mobile keyboards), a reader view of the pane's scrollback, and sending a file or photo to the Host with its path inserted.
+
+**Blocked by:** 04
+
+**Status:** in-progress
+
+- [x] Key bar sends the right sequences (arrows follow the cursor-key mode); keys never take focus, so the keyboard stays open; the tab bar steps aside while typing and the terminal stays above the bar
+- [x] Manual (Phone, 2026-12-07): ↓ ⏎ answered Claude's menu; the composer sent a prompt; Claude's prompt stayed visible above the bar
+- [ ] Manual (Phone): Shift+Tab cycles Claude's mode
+- [x] Composer: Send types the text, then Enter (Insert left out for now)
+- [ ] Manual (Phone): dictation into the composer works
+- [ ] Reader view shows the pane's history, readable and searchable on the Phone
+- [ ] Upload lands in a Console-owned folder on the Host and inserts its path
+- [x] Playwright tests for key bar and composer against a stand-in program
+
+Spec: `.scratch/console/SPEC.md`.

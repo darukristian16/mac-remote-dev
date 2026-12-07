@@ -25,6 +25,8 @@ type Project struct {
 	Path string `json:"path"`
 	// Added is true for a folder the owner added rather than a discovered repo.
 	Added bool `json:"added"`
+	// Git is true for a git repo (a folder or a worktree), the only kind that can spawn worktrees.
+	Git bool `json:"git"`
 }
 
 // List is the reply of every Projects endpoint.
@@ -64,6 +66,22 @@ func New(home string, store *config.Store) (*Service, error) {
 	}
 	return &Service{home: h, dir: dir, store: store}, nil
 }
+
+// Find returns one Project, hidden ones included.
+func (s *Service) Find(id string) (Project, error) {
+	f, err := s.store.Get()
+	if err != nil {
+		return Project{}, err
+	}
+	p, ok := s.all(f)[id]
+	if !ok {
+		return Project{}, reason(404, "%s is not a Project.", s.display(id))
+	}
+	return p, nil
+}
+
+// Home is the owner's home folder (~), canonical.
+func (s *Service) Home() string { return s.home }
 
 // Dir is the folder whose repos are listed automatically.
 func (s *Service) Dir() string { return s.dir }
@@ -166,7 +184,7 @@ func (s *Service) discover() map[string]Project {
 		if err != nil {
 			continue
 		}
-		out[id] = Project{ID: id, Name: e.Name(), Path: s.display(full)}
+		out[id] = Project{ID: id, Name: e.Name(), Path: s.display(full), Git: true}
 	}
 	return out
 }
@@ -185,7 +203,8 @@ func (s *Service) all(f config.File) map[string]Project {
 		if id == s.home {
 			name = "~"
 		}
-		all[id] = Project{ID: id, Name: name, Path: s.display(id), Added: true}
+		_, gerr := os.Stat(filepath.Join(id, ".git"))
+		all[id] = Project{ID: id, Name: name, Path: s.display(id), Added: true, Git: gerr == nil}
 	}
 	return all
 }

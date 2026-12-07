@@ -281,7 +281,7 @@ func TestConfigIsWrittenAtomicallyAndNeverInsideAProject(t *testing.T) {
 	}
 	b, err := os.ReadFile(c.Config)
 	must(t, err)
-	if !bytes.Contains(b, []byte(`"version": 1`)) {
+	if !bytes.Contains(b, []byte(`"version": 2`)) {
 		t.Errorf("config has no version: %s", b)
 	}
 }
