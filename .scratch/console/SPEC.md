@@ -6,7 +6,7 @@ status: open
 
 # Console v1
 
-Read first: `GLOSSARY.md` (every term below is used as defined there), `docs/adr/0001` to `0004`, `docs/prototypes/phone-layout.md` (approved layout, navigation, gestures and screen states) and `docs/design/DESIGN.md` (look and feel). This spec does not repeat them.
+Read first: `GLOSSARY.md` (every term below is used as defined there), `docs/adr/0001` to `0005`, `docs/prototypes/phone-layout.md` (approved layout, navigation, gestures and screen states) and `docs/design/DESIGN.md` (look and feel). This spec does not repeat them.
 
 ## Problem Statement
 
@@ -19,6 +19,7 @@ Replace Parsec with tools made for each job, and build only the missing piece, t
 - Claude sessions are steered from the Claude Android app and claude.ai/code through Claude Code Remote Control. The Console never shows Claude conversations; it keeps each Project's Remote Control server running when the owner wants it.
 - Real coding on the Laptop happens in Windows VS Code over Remote-SSH to the Host. The shell on the Phone is Termius with mosh into tmux.
 - The **Console** is one Go executable on the Host, started at login by launchd, that joins the tailnet as its own device `console` through tsnet. It serves a TypeScript single-page app (embedded in the executable) plus a JSON API with live server-sent-event streams, and only the Laptop and Phone may reach it. It manages Projects and their Remote Control, Services and Previews, files and git, Quick commands and Host health, and sends push notifications for four events.
+- A **Menu bar item** on the Host turns the Console on or off and shows what it is using. Console off stops the Console and everything it started, freeing its resources, and stays off until turned on (ADR 0005).
 - The Host's own setup (tmux, mosh, Remote Login, Screen Sharing, the Tailscale access rule, the launchd agent) is a re-runnable script plus a runbook in the repo, so the Host can be rebuilt from scratch.
 - Parsec is uninstalled. macOS Screen Sharing over Tailscale remains as the emergency way in.
 
@@ -133,10 +134,22 @@ The first usable slice is: the Console under launchd on tsnet, listing Projects 
 76. As the owner, I want a runbook covering the steps a script cannot do (Tailscale access rule, enabling Serve and HTTPS certificates, installing the Console app on the Phone, Termius and VS Code Remote-SSH setup, uninstalling Parsec), so that nothing about the setup lives only in my head.
 77. As the owner, I want macOS Screen Sharing over Tailscale as the emergency way in, so that a permission prompt after an update can never lock me out.
 
+### Menu bar item (on the Host)
+
+78. As the owner, I want a pilot-light icon in the Host's menu bar showing whether the Console is on or off, so that I can see its state at a glance when I sit at the Mac mini.
+79. As the owner, I want to turn the Console off from the menu bar, stopping it and everything it started (Remote Control servers, dev servers, running Quick commands, its Previews), so that it frees the Host's resources when I need them.
+80. As the owner, I want to be told what will stop before the Console turns off, so that I do not end a Claude session by accident.
+81. As the owner, I want my Docker containers and my own tmux sessions left alone when the Console turns off, so that switching it off never takes down my stacks.
+82. As the owner, I want the Console to stay off after a reboot, Pinned projects included, until I turn it on, so that my choice holds.
+83. As the owner, I want to turn the Console back on from the menu bar and have Pinned projects come back, so that resuming is one click.
+84. As the owner, I want the menu to show what the Console is using (memory, Remote Control servers, dev servers, Previews), so that I know whether turning it off is worth it.
+85. As the owner, I want "Open Console" in the menu, so that I can open it on the Host itself.
+86. As the owner, I want the menu bar item to start at login and to be quittable on its own without touching the Console, so that it stays out of the way.
+
 ### Laptop
 
-78. As the owner, I want Windows VS Code connected to the Host over Remote-SSH, so that I do real coding with my own editor at full speed.
-79. As the owner, I want the Console beside VS Code on the Laptop for Services, Previews and Quick commands, so that I do not need a terminal for routine operations.
+87. As the owner, I want Windows VS Code connected to the Host over Remote-SSH, so that I do real coding with my own editor at full speed.
+88. As the owner, I want the Console beside VS Code on the Laptop for Services, Previews and Quick commands, so that I do not need a terminal for routine operations.
 
 ## Implementation Decisions
 
@@ -187,9 +200,16 @@ The first usable slice is: the Console under launchd on tsnet, listing Projects 
 
 - Web Push from the Console to the installed app on the Phone, for exactly four events: a Service became Crashed or Unhealthy, a Quick command finished, the disk passed the "nearly full" threshold, Tailscale signed out. Each notification deep-links to the matching screen. The same events become Home items. The Console's push keys are generated on first start and kept with the config.
 
+### Menu bar item
+
+- The same executable runs in a second mode as the Menu bar item, started by its own launchd agent at login, so it outlives the Console (ADR 0005). It is a macOS status item using the template icons in `docs/design/assets/` and the menu described in `docs/design/DESIGN.md`.
+- It controls the Console through launchd: on = Console agent loaded and running; off = Console asked to shut down cleanly, then its agent unloaded and kept unloaded across reboots. The on/off choice is stored with the Console config.
+- On a clean shutdown the Console stops everything it started (Remote Control tmux windows, dev server windows, running Quick commands, the `serve` ports it created) and only those. It never stops Docker containers or tmux sessions it did not create.
+- The Console exposes a small local status for the Menu bar item (running or not, memory in use, counts of Remote Control servers, dev servers and Previews), reachable only from the Host itself, not over the tailnet.
+
 ### Host setup
 
-- A re-runnable, idempotent setup script plus a runbook in the repo cover: tmux and mosh, Remote Login, Screen Sharing, the default tmux session, building and installing the Console executable and its launchd agent. The runbook covers the manual steps: the tsnet node's first login (an auth key or approving the login URL in the agent's log), a persistent state folder for the node (never a temp folder), disabling key expiry for `console` (or tagging it) so it does not silently drop off the tailnet, the Tailscale access rule for both `console` and the Host, enabling Serve and HTTPS certificates, Phone settings (Private DNS and Chrome Secure DNS off, so MagicDNS names resolve), installing the app on the Phone, Termius with mosh, VS Code Remote-SSH, and finally uninstalling Parsec.
+- A re-runnable, idempotent setup script plus a runbook in the repo cover: tmux and mosh, Remote Login, Screen Sharing, the default tmux session, building and installing the Console executable and its two launchd agents (Console and Menu bar item). The runbook covers the manual steps: the tsnet node's first login (an auth key or approving the login URL in the agent's log), a persistent state folder for the node (never a temp folder), disabling key expiry for `console` (or tagging it) so it does not silently drop off the tailnet, the Tailscale access rule for both `console` and the Host, enabling Serve and HTTPS certificates, Phone settings (Private DNS and Chrome Secure DNS off, so MagicDNS names resolve), installing the app on the Phone, Termius with mosh, VS Code Remote-SSH, and finally uninstalling Parsec.
 
 ### First slice (build this before anything else)
 
@@ -203,6 +223,8 @@ Console executable under launchd, joined to the tailnet as `console` (first logi
   - **docker, tmux, claude remote-control, launchctl and tailscale** are replaced by small fake programs configured in their place. Each fake records the arguments it received and plays a scripted result (running, unhealthy, crashed with exit 1, a Remote Control process that exits immediately, an untrusted folder, a slow start). Assertions check the API's responses and SSE events, and which command lines the fakes received.
   - **Caller identity** is injected through the resolver: Laptop and Phone are allowed, an unknown device gets 403 on every endpoint.
 - **Second seam: the page.** Playwright end-to-end tests run against the built executable with the same fakes. They cover what only a browser shows: the four tabs and per-tab stacks, Android-style Back, swipe-left row actions with their tap equivalents, pull-to-refresh, drag-to-close sheets, the screen states (Host unreachable, loading, action failed, all quiet, empty folder, no search results), status shapes and words, and reduced motion.
+- **Menu bar item:** its on/off logic is tested through the same seam (fake `launchctl` records load/unload; the Console's local status endpoint); the native menu itself is checked by hand.
+- **Clean shutdown:** an API-seam test turns the Console off with Remote Control, a dev server, a running Quick command and a Preview active, and asserts each was stopped while containers and foreign tmux sessions were not.
 - **Modules covered:** Projects and Remote Control supervision (including Pinned restart and backoff), Services and Previews, Files (including the `~` boundary and Trash/Undo), git, Quick commands (including confirm-before-running), Host health, Home and notifications (event → Home item → push), config persistence, caller allow-list.
 - **Prior art:** none in this repo yet; the prototype's mock state on branch `prototype/phone-layout` lists the scenarios each screen must handle and is the reference for the fakes' scripted results.
 - **Manual checks, in the runbook, not automated:** installing and using the app on the real Phone (gestures, Back, push notifications, the icon); rebooting the Host and confirming the Console and Pinned projects' Remote Control return; running the setup script twice and confirming the second run changes nothing; the status check from `docs/design/research-2026-12-07.md` (dark, light, simulated deuteranomaly).
@@ -216,6 +238,7 @@ Console executable under launchd, joined to the tailnet as `console` (first logi
 - Users other than the owner, accounts, passwords or roles.
 - Reaching the Console from outside the tailnet (no public internet, no Funnel).
 - Tracking processes the Console did not start, other than Docker containers.
+- Turning the Console back on from the Phone: while it is off it is unreachable by design; turning it on needs the Host (menu bar, or Screen Sharing).
 - Remote desktop: Parsec is retired; macOS Screen Sharing is the emergency path, configured but not built.
 - A native Android app.
 

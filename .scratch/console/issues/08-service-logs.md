@@ -1,0 +1,13 @@
+# 08: Service logs
+
+**What to build:** Opening a Service shows its live logs, following the tail as lines arrive, with a jump-to-latest button when the owner has scrolled up.
+
+**Blocked by:** 07
+
+**Status:** ready-for-agent
+
+- [ ] Logs stream over SSE and follow the tail
+- [ ] Scrolling up stops following and shows jump-to-latest; tapping it resumes
+- [ ] API-seam test with a fake `docker logs` stream; Playwright test for follow and jump
+
+Spec: `.scratch/console/SPEC.md`.
