@@ -4,7 +4,7 @@
 
 **Blocked by:** 02, 03
 
-**Status:** in-progress
+**Status:** done
 
 - [x] "New session" on the Project screen (and "Start Claude here" in Files later) starts a session in the folder or in a new worktree; the worktree mechanism is verified first (`claude --worktree <name>`, checked 2026-12-07)
 - [x] The Terminal screen shows the session live; typing reaches it; the session survives closing the page, a lost connection and a Console restart (adopted)
@@ -13,6 +13,6 @@
 - [x] The WebSocket is served only on `console`, checks the caller, and refuses a foreign Origin
 - [x] Remote Control code, API, UI and runbook §9 are removed
 - [x] API-seam tests cover start (both modes), a failed start with its reason, adopt, end, a session closed outside the Console, and the WebSocket (both ways, ended, refused for a stranger, a foreign page and an unknown session), against the real tmux on a private socket with a stand-in `claude`; Playwright covers the same flow in the page
-- [ ] Manual (Phone): in a session started from the Console, Claude runs `node -v` and `git status` in its Bash tool
+- [x] Manual (Phone): in a session started from the Console, Claude runs `node -v` and `git status` in its Bash tool (2026-12-07: v24.19.0, clean tree on console/04-remote-control)
 
 Spec: `.scratch/console/SPEC.md`.

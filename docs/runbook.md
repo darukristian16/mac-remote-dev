@@ -194,3 +194,7 @@ Record the date and the result each time.
 | 2026-12-07 | Host restarted, no hand login | automatic login, agent started on its own (first run since boot); serving 18 s after boot; opened on the Phone |
 | 2026-12-07 | Setup script after a rebuild (issue 03 merged) | first try: the agent was only kickstarted and launchd refused the new executable (`last exit reason = OS_REASON_CODESIGNING`), Console down; the script now unloads and reloads the agent and checks it is running. Rerun: new executable running and serving; the run after it said "Nothing changed" |
 | 2026-12-07 | Projects list on the Phone | every repo in ~/dev/projects listed (long paths cut with …); ~/Downloads and ~ added; a repo hidden and shown again from Hidden projects |
+| 2026-12-07 | Old Remote Control stopped before installing issue 04 | `rc-mac-remote-dev` window killed; no `claude remote-control` process left |
+| 2026-12-07 | Claude sessions on the Phone (issue 04) | New session in mac-remote-dev opened the Terminal screen; a session started earlier was adopted after the Console restarted; Claude ran `node -v` (v24.19.0) and `git status` in its Bash tool |
+| 2026-12-07 | Phone key row and composer (issue 20) | ↓ ⏎ answered Claude's first-run menu; the composer sent a prompt; Claude's symbols (⏵⏵) draw with the bundled symbol font; tmux focus-events hint gone |
+| 2026-12-07 | Privacy: session absent from claude.ai (issue 04) | the Console-started mac-remote-dev session is not listed at claude.ai/code |
