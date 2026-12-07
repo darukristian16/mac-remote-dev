@@ -165,6 +165,9 @@ func TestStartSessionRunsClaudeInTheProjectWithTheConsolesID(t *testing.T) {
 	if got := h.tmuxSessions(t); len(got) != 1 || got[0] != s.Tmux {
 		t.Fatalf("tmux sessions %v", got)
 	}
+	if out, _ := exec.Command(h.tmux, "show-options", "-s", "-v", "focus-events").Output(); strings.TrimSpace(string(out)) != "on" {
+		t.Fatalf("focus-events %q, want on (Claude asks for it)", out)
+	}
 }
 
 func TestSeveralSessionsPerProject(t *testing.T) {

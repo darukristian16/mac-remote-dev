@@ -34,6 +34,12 @@ function tokenTheme() {
 }
 
 /**
+ * Symbols Claude's interface draws that the mono font lacks (such as ⏵⏵ before "auto mode on"): the
+ * bundled symbol font (tokens.css), then the device's emoji font, tried after the --t-log families.
+ */
+const SYMBOL_FALLBACKS = '"Console Symbols", "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji"';
+
+/**
  * The --t-log role (12px/19px mono) as xterm takes it. xterm's lineHeight multiplies the font's own
  * line box, not its size, so the factor is the role's line height over the font's normal one.
  */
@@ -49,7 +55,7 @@ function tokenFont() {
   probe.style.lineHeight = 'normal';
   const normal = probe.getBoundingClientRect().height || size;
   probe.remove();
-  return { fontSize: size, lineHeight: Math.max(1, line / normal), fontFamily: family };
+  return { fontSize: size, lineHeight: Math.max(1, line / normal), fontFamily: `${family}, ${SYMBOL_FALLBACKS}` };
 }
 
 /** The keys a phone keyboard lacks (owner's choice: 7 keys at 48px). Arrows follow the cursor-key mode. */

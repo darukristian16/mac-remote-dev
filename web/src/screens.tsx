@@ -84,6 +84,7 @@ const LICENCES = [
   { id: 'ibm-plex', name: 'IBM Plex', licence: 'SIL Open Font License 1.1', file: '/licenses/OFL-IBM-Plex.txt' },
   { id: 'lucide', name: 'Lucide', licence: 'ISC License', file: '/licenses/ISC-Lucide.txt' },
   { id: 'xterm', name: 'xterm.js', licence: 'MIT License', file: '/licenses/MIT-xterm.js.txt' },
+  { id: 'noto-sans-symbols-2', name: 'Noto Sans Symbols 2', licence: 'SIL Open Font License 1.1', file: '/licenses/OFL-Noto-Sans-Symbols-2.txt' },
 ];
 
 function Licences() {

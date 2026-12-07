@@ -139,5 +139,5 @@ Files shipped: Sans 400, Sans 600, Mono 400, Mono 600 (about 77 KB together). Th
 ## For the build (spec notes)
 
 - The SPA owns these tokens as CSS custom properties; components never use raw hex values.
-- The executable must ship the OFL licence (IBM Plex) and ISC licence (Lucide) with the bundled files.
+- The executable must ship the OFL licences (IBM Plex, Noto Sans Symbols 2), the ISC licence (Lucide) and the MIT licence (xterm.js) with the bundled files.
 - Verify on the Phone: on the **Services tab** (the first screen shows all four statuses), the owner names the status of five Services in under 5 seconds, in dark, in light and with Android's "Simulate colour space: Deuteranomaly" on (see the research doc).

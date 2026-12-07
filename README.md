@@ -55,4 +55,4 @@ cd web && npm run dev       # live-reloading page that proxies the API to it
 
 ## Licence
 
-MIT, see `LICENSE`. The bundled IBM Plex fonts are under the SIL Open Font License 1.1 and the Lucide icons under the ISC License; both texts ship in `web/public/licenses/` and are served by the Console at `/licenses/`.
+MIT, see `LICENSE`. The bundled IBM Plex fonts and the Noto Sans Symbols 2 subset are under the SIL Open Font License 1.1, the Lucide icons under the ISC License and xterm.js under the MIT License; the texts ship in `web/public/licenses/` and are served by the Console at `/licenses/`.

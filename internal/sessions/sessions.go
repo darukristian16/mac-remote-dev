@@ -230,6 +230,8 @@ func (s *Supervisor) Start(ctx context.Context, project string, worktree bool) (
 		{"set-option", "-t", x.Tmux, tagProject, project},
 		{"set-option", "-t", x.Tmux, tagWorktree, x.Worktree},
 		{"set-option", "-t", x.Tmux, "status", "off"},
+		// Claude asks for focus events (it says so in its status line); a server option in tmux.
+		{"set-option", "-s", "focus-events", "on"},
 		{"set-option", "-w", "-t", x.Tmux + ":", "remain-on-exit", "on"},
 		{"respawn-pane", "-k", "-t", x.Tmux + ":", "-c", project, s.o.Shell, "-i", "-l", "-c", claude},
 	} {
