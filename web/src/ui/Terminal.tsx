@@ -5,7 +5,8 @@
  * server closes with 4000 when the session ended; any other close is retried.
  *
  * On a touch screen a bar under the terminal holds the keys a phone keyboard lacks and a composer:
- * a native text field (dictation, autocorrect) whose Send types the text into Claude, then Enter.
+ * a native text field (dictation, autocorrect) whose Send types the text into Claude, then Enter, and
+ * whose Insert types it without Enter.
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ArrowDown, ArrowUp, CornerDownLeft, type LucideIcon } from 'lucide-preact';
@@ -172,6 +173,12 @@ export function Terminal({ id, label, readOnly, onState }: {
   const disabled = readOnly || !connected;
   const send = (data: string) => term.current?.input(data, true);
   const onKey = (k: (typeof KEYS)[number]) => send(k.seq(!!term.current?.modes.applicationCursorKeysMode));
+  /** Insert: types the text at Claude's prompt without Enter, to add to or edit before sending. */
+  const onInsert = () => {
+    if (disabled || draft === '') return;
+    send(draft);
+    setDraft('');
+  };
   const onSubmit = (e: Event) => {
     e.preventDefault();
     if (disabled || draft === '') return;
@@ -196,6 +203,8 @@ export function Terminal({ id, label, readOnly, onState }: {
           <label class="sr" for={`compose-${id}`}>Message Claude</label>
           <input id={`compose-${id}`} class="field" type="text" value={draft} placeholder="Message Claude" enterkeyhint="send"
             autocomplete="off" disabled={disabled} onInput={(e) => setDraft(e.currentTarget.value)} />
+          <button type="button" class="btn" disabled={disabled || draft === ''}
+            onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={onInsert}>Insert</button>
           <button type="submit" class="btn btn-primary" disabled={disabled || draft === ''}
             onPointerDown={keepFocus} onMouseDown={keepFocus}>Send</button>
         </form>
