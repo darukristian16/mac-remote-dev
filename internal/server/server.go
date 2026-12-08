@@ -98,6 +98,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /api/sessions/resume", s.resumeSession)
 	mux.HandleFunc("GET /api/projects/past", s.pastSessions)
 	mux.HandleFunc("GET /api/sessions/{id}/terminal", s.sessionTerminal)
+	mux.HandleFunc("GET /api/sessions/{id}/scrollback", s.sessionScrollback)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "No such endpoint: "+r.Method+" "+r.URL.Path)
 	})
@@ -434,6 +435,23 @@ func (s *srv) resumeSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, SessionList{Sessions: s.cfg.Sessions.List(), Session: &x})
+}
+
+// sessionScrollback gives a running Console session's history as plain text and its width
+// ({"text": …, "cols": N}).
+func (s *srv) sessionScrollback(w http.ResponseWriter, r *http.Request) {
+	if !s.sessionsReady(w) {
+		return
+	}
+	sb, ok, err := s.cfg.Sessions.History(r.Context(), r.PathValue("id"))
+	switch {
+	case !ok:
+		writeErr(w, http.StatusNotFound, "This Claude session has ended.")
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, "This session's history could not be read: "+err.Error())
+	default:
+		writeJSON(w, http.StatusOK, sb)
+	}
 }
 
 // sessionTerminal attaches a WebSocket to a running session's tmux session.

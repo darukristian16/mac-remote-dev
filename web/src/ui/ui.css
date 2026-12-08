@@ -181,6 +181,21 @@ body.kb-open main:has(.term) { height: calc(100dvh - var(--row) - 1px - env(safe
 .search-ic { position: absolute; left: var(--s-4); top: 50%; transform: translateY(-50%); color: var(--text-3); pointer-events: none; }
 .search .field { padding-left: calc(var(--s-4) + var(--icon-row) + var(--s-3)); }
 .search .field::-webkit-search-cancel-button { cursor: pointer; }
+/* find in a text: the search field, where the match is, and previous / next */
+/* it stays under the pushed app bar while the text scrolls under it */
+.section:has(> .find) {
+  position: sticky; top: calc(var(--row) + 1px + env(safe-area-inset-top)); z-index: 10;
+  margin-top: 0; padding-top: var(--s-5); padding-bottom: var(--s-3); background: var(--bg);
+}
+.section:has(> .find) + .section { margin-top: 0; }
+.find { display: flex; align-items: center; gap: var(--s-1); }
+.find > .search { flex: 1; min-width: 0; }
+.find-count { flex: none; padding: 0 var(--s-1); }
+.iconbtn:disabled { opacity: 0.45; }
+/* a terminal's output as text: the terminal's inner width and symbol fonts, so its rows wrap where they did there */
+.prose.log { padding: var(--s-2); font-family: var(--mono), var(--symbols); }
+.prose mark { background: var(--accent-soft); color: var(--text); }
+.prose mark[aria-current="true"] { background: var(--accent); color: var(--accent-ink); }
 
 /* ---- skeleton --------------------------------------------------------------------------------- */
 .skeleton-row { padding: 0 var(--s-5); gap: var(--s-4); }

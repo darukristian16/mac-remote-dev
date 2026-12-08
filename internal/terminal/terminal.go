@@ -1,8 +1,9 @@
 // Package terminal joins a page's terminal (xterm.js) to a tmux session over a WebSocket: it runs
 // `tmux attach` in a pseudo-terminal on the Host and copies bytes both ways. Binary messages carry the
 // terminal's bytes; a text message from the page is a control message, {"cols":N,"rows":N}, which
-// resizes the pseudo-terminal (and so the tmux client). When the tmux session ends, attach exits and
-// the WebSocket closes with code 4000.
+// resizes the pseudo-terminal (and so the tmux client). The page sends its size first, and attach
+// starts at it: Claude redraws for every new width, and tmux keeps each old drawing in the pane's
+// history. When the tmux session ends, attach exits and the WebSocket closes with code 4000.
 package terminal
 
 import (
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/creack/pty"
@@ -19,6 +21,26 @@ import (
 
 // Ended is the close code sent when the tmux session ended.
 const Ended websocket.StatusCode = 4000
+
+// SizeWait is how long attach waits for the page's size before starting at 80x24.
+const SizeWait = 2 * time.Second
+
+type message struct {
+	typ websocket.MessageType
+	b   []byte
+}
+
+// size reads a control message, {"cols":N,"rows":N}.
+func size(m message) (*pty.Winsize, bool) {
+	if m.typ != websocket.MessageText {
+		return nil, false
+	}
+	var v struct{ Cols, Rows uint16 }
+	if json.Unmarshal(m.b, &v) != nil || v.Cols == 0 || v.Rows == 0 {
+		return nil, false
+	}
+	return &pty.Winsize{Cols: v.Cols, Rows: v.Rows}, true
+}
 
 // Attach upgrades the request and attaches it to the tmux session named target, using the tmux at
 // tmuxPath. The WebSocket accepts only the Console's own page: its Origin must be the request's Host
@@ -33,9 +55,46 @@ func Attach(w http.ResponseWriter, r *http.Request, tmuxPath, target string) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+
+	// One reader for the whole connection: cancelling a Read's context closes the WebSocket, so the
+	// wait for the first message is a select on what this reader hands over, not a Read timeout.
+	msgs := make(chan message)
+	go func() {
+		defer close(msgs)
+		defer cancel()
+		for {
+			typ, b, err := c.Read(ctx)
+			if err != nil {
+				return
+			}
+			select {
+			case msgs <- message{typ, b}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	start := &pty.Winsize{Cols: 80, Rows: 24}
+	var first *message
+	select {
+	case m, ok := <-msgs:
+		if !ok {
+			return
+		}
+		if ws, ok := size(m); ok {
+			start = ws
+		} else {
+			first = &m
+		}
+	case <-time.After(SizeWait):
+	case <-ctx.Done():
+		return
+	}
+
 	cmd := exec.Command(tmuxPath, "-u", "attach-session", "-t", "="+target)
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-	f, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: 80, Rows: 24})
+	f, err := pty.StartWithSize(cmd, start)
 	if err != nil {
 		_ = c.Close(websocket.StatusInternalError, "could not attach")
 		return
@@ -72,19 +131,20 @@ func Attach(w http.ResponseWriter, r *http.Request, tmuxPath, target string) {
 	// page → tmux
 	go func() {
 		defer cancel()
-		for {
-			typ, b, err := c.Read(ctx)
-			if err != nil {
+		if first != nil && first.typ == websocket.MessageBinary {
+			if _, err := f.Write(first.b); err != nil {
 				return
 			}
-			if typ == websocket.MessageText {
-				var m struct{ Cols, Rows uint16 }
-				if json.Unmarshal(b, &m) == nil && m.Cols > 0 && m.Rows > 0 {
-					_ = pty.Setsize(f, &pty.Winsize{Cols: m.Cols, Rows: m.Rows})
-				}
+		}
+		for m := range msgs {
+			if ws, ok := size(m); ok {
+				_ = pty.Setsize(f, ws)
 				continue
 			}
-			if _, err := f.Write(b); err != nil {
+			if m.typ != websocket.MessageBinary {
+				continue
+			}
+			if _, err := f.Write(m.b); err != nil {
 				return
 			}
 		}

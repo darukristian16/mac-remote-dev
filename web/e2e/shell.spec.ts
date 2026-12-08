@@ -51,7 +51,7 @@ test('five tabs, a stack per tab, and Android Back', async ({ page }) => {
   await page.getByRole('button', { name: /Appearance/ }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
   await expect(page.getByRole('dialog')).toBeHidden();
-  await page.getByRole('button', { name: 'Back' }).click();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(title(page)).toHaveText('Home');
 
   // Back from another tab's root returns to Home.
