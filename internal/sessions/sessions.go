@@ -100,6 +100,11 @@ type Options struct {
 	// StaleEnded is how long a session the Console did not start may be silent before it counts as
 	// Ended (a killed claude sends no SessionEnd). Default 2h.
 	StaleEnded time.Duration
+	// Board is the file the board is kept in, so it outlives the Console. Empty: kept in memory only.
+	Board string
+	// Boot is when the Host last started; sessions last heard of before it are Ended. Default: macOS
+	// kern.boottime.
+	Boot func() time.Time
 }
 
 // Supervisor starts, ends and watches Claude sessions.
@@ -113,6 +118,7 @@ type Supervisor struct {
 	tracks   map[string]*track // what the hooks said about a running session, by session id
 	others   map[string]*other // sessions the Console did not start, and ended ones, by id
 	socket   string            // the tmux server's socket path, as tmux reports it
+	saveMu   sync.Mutex        // one board file write at a time
 }
 
 // New returns a Supervisor. Call Run to watch the sessions.
@@ -144,8 +150,13 @@ func New(o Options) *Supervisor {
 	if o.StaleEnded <= 0 {
 		o.StaleEnded = 2 * time.Hour
 	}
-	return &Supervisor{o: o, sessions: map[string]*Session{}, starting: map[string]bool{},
+	if o.Boot == nil {
+		o.Boot = bootTime
+	}
+	s := &Supervisor{o: o, sessions: map[string]*Session{}, starting: map[string]bool{},
 		panes: map[string]string{}, tracks: map[string]*track{}, others: map[string]*other{}}
+	s.load()
+	return s
 }
 
 // List returns every session on the board, oldest first: the running ones the Console started, the
@@ -248,19 +259,76 @@ func (s *Supervisor) Sync(ctx context.Context) {
 // Start starts a Claude session in the Project folder dir, in a new git worktree if worktree is set.
 // It returns once the session has stayed up for StartCheck, or the reason it ended sooner.
 func (s *Supervisor) Start(ctx context.Context, project string, worktree bool) (Session, error) {
-	// Once begun, a start is finished even if the request goes away; otherwise tmux may hold a session
-	// the Console does not know about.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostTimeout)
-	defer cancel()
 	id, err := newID()
 	if err != nil {
 		return Session{}, err
 	}
-	x := Session{ID: id, Project: project, Started: time.Now().UTC().Truncate(time.Second), Tmux: Prefix + id[:8]}
+	x := Session{ID: id, Project: project}
+	args := "--session-id " + id
 	if worktree {
 		x.Worktree = "console-" + id[:8]
+		args += " --worktree " + x.Worktree
 	}
+	return s.start(ctx, x, project, args)
+}
+
+// ErrRunning is returned by Resume for a session that is running, here or elsewhere: two claude
+// processes must never write one transcript.
+var ErrRunning = errors.New("This session is running. Open it from the Sessions tab.")
+
+// Resume starts `claude --resume id` in a new tmux session in dir (where the session ran, a worktree
+// of project or project itself; project when dir is gone), keeping the session's id. Its Ended row
+// on the board is replaced by the running one.
+func (s *Supervisor) Resume(ctx context.Context, project, id, dir, worktree string) (Session, error) {
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		dir, worktree = project, ""
+	}
+	if s.Running(id) {
+		return Session{}, ErrRunning
+	}
+	x := Session{ID: id, Project: project, Worktree: worktree}
+	return s.start(ctx, x, dir, "--resume "+id)
+}
+
+// Running reports whether the Claude session id runs anywhere: a session on the board that has not
+// ended, one starting, or the current id of a running one (after /clear Claude goes on in the same
+// process under a new id, which its hooks report).
+func (s *Supervisor) Running(id string) bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.sessions[id]; ok || s.starting[id] {
+		return true
+	}
+	if o := s.others[id]; o != nil && o.t.status != Ended {
+		return true
+	}
+	for sid, t := range s.tracks {
+		if _, ok := s.sessions[sid]; ok && t.hookID == id {
+			return true
+		}
+	}
+	for _, o := range s.others {
+		if o.t.status != Ended && o.t.hookID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// start runs claude with args in a new tmux session for x in dir. It returns once the session has
+// stayed up for StartCheck, or the reason it ended sooner.
+func (s *Supervisor) start(ctx context.Context, x Session, dir, args string) (Session, error) {
+	// Once begun, a start is finished even if the request goes away; otherwise tmux may hold a session
+	// the Console does not know about.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostTimeout)
+	defer cancel()
+	id := x.ID
+	x.Started, x.Tmux = time.Now().UTC().Truncate(time.Second), Prefix+id[:8]
+	s.mu.Lock()
+	if s.starting[id] {
+		s.mu.Unlock()
+		return Session{}, ErrRunning
+	}
 	s.starting[id] = true
 	s.mu.Unlock()
 	defer func() {
@@ -268,15 +336,17 @@ func (s *Supervisor) Start(ctx context.Context, project string, worktree bool) (
 		delete(s.starting, id)
 		s.mu.Unlock()
 	}()
+	if s.exists(ctx, x.Tmux) {
+		// A tmux session of that name is still there (Sync closes one whose Claude ended within a poll).
+		return Session{}, ErrRunning
+	}
 	// The session starts on a placeholder so it can be set to stay after its process exits before the
 	// real process runs: an immediate exit then still leaves its output to read.
-	if _, err := s.tmux(ctx, "new-session", "-d", "-s", x.Tmux, "-c", project, "-x", "120", "-y", "40", "sleep 3600"); err != nil {
+	if _, err := s.tmux(ctx, "new-session", "-d", "-s", x.Tmux, "-c", dir, "-x", "120", "-y", "40", "sleep 3600"); err != nil {
 		return Session{}, err
 	}
-	claude := "exec env " + strings.Join(Env, " ") + " " + shellQuote(s.o.Programs[hostprog.Claude]) + " --session-id " + id
-	if worktree {
-		claude += " --worktree " + x.Worktree
-	}
+	claude := "exec env " + strings.Join(Env, " ") + " " + shellQuote(s.o.Programs[hostprog.Claude]) + " " + args
+	project := x.Project
 	for _, args := range [][]string{
 		{"set-option", "-t", x.Tmux, tagID, id},
 		{"set-option", "-t", x.Tmux, tagProject, project},
@@ -285,7 +355,7 @@ func (s *Supervisor) Start(ctx context.Context, project string, worktree bool) (
 		// Claude asks for focus events (it says so in its status line); a server option in tmux.
 		{"set-option", "-s", "focus-events", "on"},
 		{"set-option", "-w", "-t", x.Tmux + ":", "remain-on-exit", "on"},
-		{"respawn-pane", "-k", "-t", x.Tmux + ":", "-c", project, s.o.Shell, "-i", "-l", "-c", claude},
+		{"respawn-pane", "-k", "-t", x.Tmux + ":", "-c", dir, s.o.Shell, "-i", "-l", "-c", claude},
 	} {
 		if _, err := s.tmux(ctx, args...); err != nil {
 			_, _ = s.tmux(ctx, "kill-session", "-t", "="+x.Tmux)
@@ -294,6 +364,8 @@ func (s *Supervisor) Start(ctx context.Context, project string, worktree bool) (
 	}
 	s.mu.Lock()
 	s.sessions[id] = &x
+	ended := s.others[id] // a resumed session's Ended row, back if the resume fails
+	delete(s.others, id)
 	s.changed = true
 	changed := s.takeChanged()
 	s.mu.Unlock()
@@ -310,6 +382,14 @@ func (s *Supervisor) Start(ctx context.Context, project string, worktree bool) (
 		screen := s.capture(ctx, x.Tmux)
 		_, _ = s.tmux(ctx, "kill-session", "-t", "="+x.Tmux)
 		s.drop(id, true)
+		if ended != nil {
+			s.mu.Lock()
+			if _, back := s.sessions[id]; !back {
+				s.others[id] = ended
+			}
+			s.mu.Unlock()
+			s.notify()
+		}
 		return Session{}, errors.New(exitReason(screen, code))
 	}
 	return x, nil
@@ -347,6 +427,7 @@ func (s *Supervisor) End(ctx context.Context, id string) error {
 // ---- internals ----------------------------------------------------------------------------------
 
 func (s *Supervisor) notify() {
+	s.save()
 	if s.o.OnChange != nil {
 		s.o.OnChange()
 	}

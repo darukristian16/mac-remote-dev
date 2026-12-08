@@ -83,6 +83,23 @@ func (s *Service) Find(id string) (Project, error) {
 // Home is the owner's home folder (~), canonical.
 func (s *Service) Home() string { return s.home }
 
+// Of is the Project a folder belongs to: the nearest Project at or above dir (up to ~), else dir
+// itself. The Sessions board and past sessions use it for sessions started in a folder of a Project.
+func (s *Service) Of(dir string) string {
+	p := filepath.Clean(dir)
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		p = r
+	}
+	for d := p; ; d = filepath.Dir(d) {
+		if x, err := s.Find(d); err == nil {
+			return x.ID
+		}
+		if d == s.home || d == filepath.Dir(d) {
+			return p
+		}
+	}
+}
+
 // Dir is the folder whose repos are listed automatically.
 func (s *Service) Dir() string { return s.dir }
 

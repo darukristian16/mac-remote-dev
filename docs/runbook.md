@@ -194,6 +194,8 @@ Record the date and the result each time.
 
 **Sessions board (on the Phone).** In Ghostty on the Host, run `claude` in any repo and send a prompt: the Sessions tab lists it under Working, then Done with Claude's last line, and its row opens nothing. Ask it to run a Bash command that needs permission: the row moves to Needs you, the Sessions tab shows a count, and the Project's row on Projects says Needs you. Press Esc while a command runs: within a few seconds the row is Done ("Interrupted"). `/exit`: the row moves to Ended. A session started from the Console shows its status too and opens its Terminal screen. Run `scripts/setup-host.sh` again: the hooks line says `ok`.
 
+**Past sessions and Resume (on the Phone).** Open a Project you have used Claude in: Past sessions lists its sessions newest first, each with its first prompt and when it started ("Today, 09:37"), ten at most with Show all (N) under them. Resume one: its Terminal screen opens with the same conversation, the row leaves Past sessions and shows under Claude sessions. `/exit` it: on the Sessions tab it is Ended, with Resume. Restart the Host (as in Reboot above): every session the board knew is Ended, with Resume, and nothing resumed on its own.
+
 | Date | Check | Result |
 |---|---|---|
 | 2026-12-07 | Setup script, first run | tmux, mosh and Screen Sharing installed or turned on, agent installed; `console` kept its tailnet identity from the existing state folder |

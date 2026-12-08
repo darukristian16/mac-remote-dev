@@ -30,6 +30,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/local"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
+	"github.com/darukristian16/mac-remote-dev/internal/transcripts"
 	"github.com/darukristian16/mac-remote-dev/internal/server"
 )
 
@@ -62,6 +63,8 @@ type Options struct {
 	// Home is the owner's home folder (~); default: a new temporary folder. Pass the same Home and
 	// Config to a second Start to see what survives a restart.
 	Home string
+	// Boot is when the Host last started (sessions heard of before it are Ended); default: the Host's.
+	Boot func() time.Time
 	// Config is the central config file; default: config.json in a temporary folder outside Home.
 	Config string
 	// Shell is the owner's shell that Claude sessions are run with; default /bin/zsh.
@@ -123,15 +126,9 @@ func Start(t testing.TB, o Options) *Console {
 	}
 	hub := server.NewHub()
 	ss := sessions.New(sessions.Options{Programs: progs, Shell: o.Shell, Poll: 20 * time.Millisecond,
+		Board: filepath.Join(filepath.Dir(o.Config), "sessions.json"), Boot: o.Boot,
 		StartCheck: o.StartCheck, EndWait: time.Second, OnChange: func() { hub.Notify("sessions") },
-		ProjectOf: func(cwd string) string {
-			for d := filepath.Clean(cwd); d != filepath.Dir(d); d = filepath.Dir(d) {
-				if p, err := ps.Find(d); err == nil {
-					return p.ID
-				}
-			}
-			return cwd
-		}})
+		ProjectOf: ps.Of})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { ss.Run(ctx); close(done) }()
@@ -151,6 +148,7 @@ func Start(t testing.TB, o Options) *Console {
 	h := server.New(server.Config{
 		Resolver: Resolver, Allow: []string{Laptop, Phone}, Programs: progs,
 		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat, Projects: ps, Sessions: ss, Hub: hub,
+		Transcripts: transcripts.New(filepath.Join(o.Home, ".claude", "projects")),
 	})
 	s := httptest.NewServer(h)
 	t.Cleanup(s.Close)

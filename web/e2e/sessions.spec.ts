@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { startConsole, cleanup, type RunningConsole } from './console';
@@ -171,5 +171,84 @@ test('the Sessions board groups every session by status, Needs you first', async
   await tab(page, 'Sessions').click();
   await expect(heads).toHaveText(['Working', 'Done', 'Ended']);
   await page.locator('main .section', { hasText: 'Done' }).getByRole('button', { name: /^app/ }).click();
+  await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+});
+
+// ---- past sessions and Resume --------------------------------------------------------------------
+
+/** Writes a synthetic transcript (shaped like claude 2.1.339's) of a past session that ran in cwd. */
+function past(cwd: string, id: string, prompt: string, at: Date) {
+  const dir = join(c.home, '.claude/projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
+  mkdirSync(dir, { recursive: true });
+  const ts = at.toISOString();
+  const lines = [
+    { type: 'mode', sessionId: id },
+    { type: 'attachment', cwd, sessionId: id, timestamp: ts },
+    { type: 'user', cwd, sessionId: id, timestamp: ts, message: { role: 'user', content: '<command-name>/clear</command-name>' } },
+    { type: 'user', cwd, sessionId: id, timestamp: ts, message: { role: 'user', content: prompt } },
+  ];
+  const f = join(dir, `${id}.jsonl`);
+  writeFileSync(f, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  utimesSync(f, at, at);
+}
+
+test('a Project lists its past sessions, newest first, and Resume opens one', async ({ page }) => {
+  const app = realpathSync(join(c.home, 'dev/projects/app'));
+  const now = Date.now();
+  for (let i = 1; i <= 12; i++) {
+    past(app, `${String(i).padStart(8, '0')}-0000-4000-8000-000000000000`, `task ${i}`, new Date(now - (13 - i) * 60_000));
+  }
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  await page.getByRole('button', { name: /^app/ }).click();
+
+  const section = page.locator('main .section', { has: page.getByRole('heading', { name: 'Past sessions' }) });
+  const rows = section.locator('.row');
+  await expect(rows).toHaveCount(10);
+  await expect(rows.first().locator('.row-title')).toHaveText('task 12');
+  await expect(rows.first().locator('.row-meta')).toHaveText(/^Today, \d{1,2}[:.]\d{2}(\s[AP]M)?$/);
+  await section.getByRole('button', { name: 'Show all (12)' }).click();
+  await expect(rows).toHaveCount(12);
+  await expect(rows.last().locator('.row-title')).toHaveText('task 1');
+  // Focus moves to the first row Show all showed, not to the page.
+  await expect(rows.nth(10).getByRole('button', { name: 'Resume task 2' })).toBeFocused();
+
+  // Resume: the Terminal screen of the same session; back on the Project it runs, and is past no more.
+  await rows.first().getByRole('button', { name: 'Resume task 12' }).click();
+  await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+  await page.getByRole('button', { name: 'Back' }).click();
+  await expect(page.locator('main .section', { hasText: 'Claude sessions' }).locator('.row')).toHaveCount(1);
+  await expect(rows).toHaveCount(10);
+  await expect(rows.first().locator('.row-title')).toHaveText('task 11');
+  await expect(section.getByRole('button', { name: 'Show all (11)' })).toBeVisible();
+});
+
+test('an Ended session on the board has Resume; one that cannot resume says why', async ({ page }) => {
+  const app = realpathSync(join(c.home, 'dev/projects/app'));
+  const id = 'abcdef01-0000-4000-8000-000000000000';
+  past(app, id, 'hello', new Date());
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  await page.getByRole('button', { name: /^app/ }).click();
+  await page.locator('main .row', { hasText: 'hello' }).getByRole('button', { name: 'Resume hello' }).click();
+  await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+  await page.getByRole('textbox', { name: 'Claude session in app' }).pressSequentially('/exit');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'This session has ended' })).toBeVisible();
+
+  await tab(page, 'Sessions').click();
+  const ended = page.locator('main .section', { hasText: 'Ended' }).locator('.row');
+  await expect(ended).toHaveCount(1);
+  await expect(ended.getByRole('button', { name: /^End / })).toHaveCount(0);
+
+  // Its transcript gone: Resume fails with the reason, under the row; the row stays.
+  rmSync(join(c.home, '.claude/projects'), { recursive: true });
+  await ended.getByRole('button', { name: /^Resume app/ }).click();
+  await expect(ended.getByRole('alert')).toContainText('No transcript of this session is left');
+  await expect(ended).toHaveCount(1);
+
+  // Back: Resume opens it again.
+  past(app, id, 'hello', new Date());
+  await ended.getByRole('button', { name: /^Resume app/ }).click();
   await expect(page.locator('.term')).toContainText('Claude stand-in ready');
 });

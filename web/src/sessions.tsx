@@ -12,7 +12,7 @@ import { FieldError } from './ui/Field';
 import { Sheet } from './ui/Sheet';
 import { SkeletonRows } from './ui/SkeletonRows';
 import { StatusLabel, type Status } from './ui/StatusShape';
-import { ago } from './ui/time';
+import { ago, clock, when } from './ui/time';
 import { Terminal, type TerminalState } from './ui/Terminal';
 import { useHostReachable } from './ui/UnreachableBanner';
 import { ApiError, get, link, post, sessionsChanged } from './api';
@@ -63,8 +63,6 @@ function reasonOf(e: unknown): string {
   return e instanceof ApiError || e instanceof Error ? e.message : String(e);
 }
 
-const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
-
 /**
  * What a session is called: its worktree, or when it started and the start of its id, so two started
  * in the same minute differ (and the id matches its tmux session, cs-<id>).
@@ -112,6 +110,11 @@ function useMinuteTick() {
  */
 function SessionRow({ x, title }: { x: Session; title: string }) {
   const online = useHostReachable();
+  // An ended session of a Project (listed or hidden) can be resumed.
+  const resumable = x.status === 'ended' && !!projectOf(x);
+  const r = useResume(x.project, x.id);
+  // Inside a button (a row that opens) the text is phrasing content; otherwise a div, as on Hidden projects.
+  const Text = opens(x) ? 'span' : 'div';
   const st = STATUS[x.status] ?? STATUS.done;
   // The shape pulses once when the status changes while on screen.
   const prev = useRef(x.status);
@@ -121,11 +124,12 @@ function SessionRow({ x, title }: { x: Session; title: string }) {
   const body = (
     <>
       <span class="row-lead"><Icon of={SquareTerminal} /></span>
-      <span class="row-text">
+      <Text class="row-text">
         <span class="row-title ellip">{title}</span>
         <span class="row-meta"><StatusLabel status={st.shape} word={meta ? `${st.word} · ${meta}` : st.word} pulse={pulse} key={x.status} /></span>
         {x.detail && <span class="row-meta ellip">{x.detail}</span>}
-      </span>
+        {r.err && <FieldError reason={r.err} />}
+      </Text>
     </>
   );
   return (
@@ -141,7 +145,98 @@ function SessionRow({ x, title }: { x: Session; title: string }) {
           </button>
         </span>
       )}
+      {resumable && <span class="row-trail"><ResumeButton r={r} title={title} online={online} /></span>}
     </div>
+  );
+}
+
+// ---- Resume -----------------------------------------------------------------------------------------
+interface Resume { busy: boolean; err: string; run: () => Promise<void> }
+
+/** Resumes a past session of the Project at path and opens its Terminal screen; or keeps the reason it could not. */
+function useResume(path: string, id: string): Resume {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const run = async () => {
+    setBusy(true); setErr('');
+    try {
+      const r = await post<SessionList>('/api/sessions/resume', { path, id });
+      sessionList.set(r.sessions);
+      setBusy(false);
+      if (r.session) push({ s: 'session', id: r.session.id });
+    } catch (e) {
+      setErr(reasonOf(e)); setBusy(false);
+    }
+  };
+  return { busy, err, run };
+}
+
+/** A row's Resume: like Show on Hidden projects, the word gives way to a spinner while it runs. */
+function ResumeButton({ r, title, online }: { r: Resume; title: string; online: boolean }) {
+  return (
+    <button type="button" class="btn" onClick={() => void r.run()} disabled={!online || r.busy} aria-busy={r.busy}
+      aria-label={r.busy ? `Resuming ${title}` : `Resume ${title}`}>
+      {r.busy ? <span class="spin" aria-hidden="true" /> : 'Resume'}
+    </button>
+  );
+}
+
+// ---- past sessions, on the Project screen ---------------------------------------------------------
+export interface Past { id: string; worktree?: string; started: string; changed: string; prompt: string }
+
+/** How many past sessions show before Show all. */
+const PAST_SHOWN = 10;
+
+/** One past session: its first prompt, when it started, and Resume. */
+function PastSessionRow({ p, x }: { p: Project; x: Past }) {
+  const online = useHostReachable();
+  const r = useResume(p.id, x.id);
+  return (
+    <div class="row">
+      <div class="row-main">
+        <span class="row-lead"><Icon of={SquareTerminal} /></span>
+        <div class="row-text">
+          <span class="row-title ellip">{x.prompt}</span>
+          <span class="row-meta ellip">{when(new Date(x.started))}{x.worktree ? ` · ${x.worktree}` : ''}</span>
+          {r.err && <FieldError reason={r.err} />}
+        </div>
+      </div>
+      <span class="row-trail"><ResumeButton r={r} title={x.prompt} online={online} /></span>
+    </div>
+  );
+}
+
+/** The Project screen's past Claude sessions, newest first, read from Claude Code's transcripts on the Host. */
+export function PastSessions({ p }: { p: Project }) {
+  const [past, setPast] = useState<Past[] | null>(null);
+  const [err, setErr] = useState('');
+  const [all, setAll] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+  // Show all goes away when pressed: focus moves to the first row it showed, not to the page.
+  useEffect(() => { if (all) listRef.current?.querySelectorAll<HTMLElement>('.row-trail .btn')[PAST_SHOWN]?.focus(); }, [all]);
+  const l = useStore(link);
+  const changed = useStore(sessionsChanged);
+  useEffect(() => {
+    if (l !== 'online') return;
+    let live = true;
+    get<{ past: Past[] }>(`/api/projects/past?path=${encodeURIComponent(p.id)}`)
+      .then((r) => { if (live) { setPast(r.past); setErr(''); } })
+      .catch((e) => { if (live) setErr(reasonOf(e)); });
+    return () => { live = false; };
+  }, [p.id, l, changed]);
+  if (!past) return err ? <Section title="Past sessions"><p class="card">{err}</p></Section> : <SkeletonRows rows={1} />;
+  const shown = all ? past : past.slice(0, PAST_SHOWN);
+  return (
+    <Section title="Past sessions">
+      {past.length === 0 ? <div class="card"><p class="meta">No past sessions.</p></div> : (
+        <div class="stack">
+          <div class="list" ref={listRef}>{shown.map((x) => <PastSessionRow key={x.id} p={p} x={x} />)}</div>
+          {shown.length < past.length && (
+            <button type="button" class="btn btn-block" onClick={() => setAll(true)}>Show all ({past.length})</button>
+          )}
+        </div>
+      )}
+    </Section>
   );
 }
 
