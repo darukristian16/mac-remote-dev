@@ -518,7 +518,8 @@ async function cellSpacing(text: string, room: number, cols: number): Promise<Ce
     // full row of them gets the room's share, or it would wrap here.
     const raw = ctx.measureText('W').width;
     const n = cols > 0 ? cols : Math.max(1, Math.floor(room / raw));
-    const cell = Math.min(Math.floor(raw * n) / n, Math.floor((room / n) * 1000) / 1000);
+    // One device pixel spare: a row that fills the room exactly can still wrap on layout's rounding.
+    const cell = Math.min(Math.floor(raw * n) / n, Math.floor(((room - 1 / devicePixelRatio) / n) * 1000) / 1000);
     const base = fit('W', cell);
     for (const c of chars) {
       if (zeroWidth.test(c)) continue;

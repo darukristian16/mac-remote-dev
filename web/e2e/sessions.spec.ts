@@ -256,6 +256,15 @@ test('Scrollback fits a full row in the terminal\'s own columns, even where they
     return Math.round(r.getBoundingClientRect().height / lh);
   };
   await expect.poll(() => text.evaluate(rows)).toBe(2);
+  // With room to spare: a full row is never flush against the edge, where layout's rounding wraps it.
+  const spare = await text.evaluate((el) => {
+    const s = getComputedStyle(el);
+    const room = el.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight);
+    const r = document.createRange();
+    r.selectNodeContents(el.querySelector('span') ?? el);
+    return room - r.getBoundingClientRect().width;
+  });
+  expect(spare).toBeGreaterThanOrEqual(1 / await page.evaluate(() => devicePixelRatio) - 0.02);
 });
 
 // ---- the Sessions board, fed by Claude Code hooks ---------------------------------------------
