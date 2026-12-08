@@ -11,7 +11,7 @@
 - [x] Manual (Phone): Shift+Tab cycles Claude's mode (2026-12-08)
 - [x] Composer: Send types the text, then Enter; Insert types it without Enter
 - [x] Manual (Phone): dictation into the composer works (2026-12-08)
-- [ ] Reader view shows the pane's history, readable and searchable on the Phone
+- [x] Reader view shows the pane's history, readable and searchable on the Phone (Scrollback, PR #12; Phone 2026-12-08)
 - [ ] Upload lands in a Console-owned folder on the Host and inserts its path
 - [x] Playwright tests for key bar and composer against a stand-in program
 

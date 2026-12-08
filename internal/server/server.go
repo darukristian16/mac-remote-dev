@@ -3,13 +3,18 @@
 package server
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
+	"os"
 	"path"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -99,6 +104,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /api/projects/past", s.pastSessions)
 	mux.HandleFunc("GET /api/sessions/{id}/terminal", s.sessionTerminal)
 	mux.HandleFunc("GET /api/sessions/{id}/scrollback", s.sessionScrollback)
+	mux.HandleFunc("POST /api/sessions/{id}/upload", s.sessionUpload)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "No such endpoint: "+r.Method+" "+r.URL.Path)
 	})
@@ -204,7 +210,8 @@ func (s *srv) spa(w http.ResponseWriter, r *http.Request) {
 
 // jsonOnly refuses a change (any method but GET and HEAD) that is not sent as JSON from the Console's
 // own page. A form on another site, open in the Phone's browser, could otherwise post to the Console
-// as the Phone: a JSON body needs a CORS preflight, which the Console never answers.
+// as the Phone: a JSON body needs a CORS preflight, which the Console never answers. An upload is
+// sent as application/octet-stream instead, which needs the same preflight.
 func jsonOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead || !strings.HasPrefix(r.URL.Path, "/api/") {
@@ -215,7 +222,12 @@ func jsonOnly(next http.Handler) http.Handler {
 			writeErr(w, http.StatusForbidden, "Changes are only accepted from the Console's own page.")
 			return
 		}
-		if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err == nil && mt == "application/octet-stream" && isUpload(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if err != nil || mt != "application/json" {
 			writeErr(w, http.StatusUnsupportedMediaType, "Send the change as JSON (Content-Type: application/json).")
 			return
 		}
@@ -452,6 +464,87 @@ func (s *srv) sessionScrollback(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusOK, sb)
 	}
+}
+
+// UploadMax is the largest file a session takes from the page: a phone's photo or screen recording.
+const UploadMax = 25 << 20
+
+var (
+	uploadPath = regexp.MustCompile(`^/api/sessions/[^/]+/upload$`)
+	plainExt   = regexp.MustCompile(`^\.[a-z0-9]{1,8}$`)
+)
+
+// pictureExt names a picture sent without a plain extension from what it is (a gallery item on the
+// phone may have none), so Claude, which tells a picture by its extension, sees it as one.
+var pictureExt = map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
+
+func isUpload(p string) bool { return uploadPath.MatchString(p) }
+
+// sessionUpload keeps the request's body as a file in the session's uploads folder (which the session
+// was started with --add-dir on) and replies with its path. The Console makes the name; of the name
+// the page sends (?name=) it keeps only a plain extension, so Claude can tell a picture by it, and
+// names a picture sent without one from its first bytes.
+func (s *srv) sessionUpload(w http.ResponseWriter, r *http.Request) {
+	if !s.sessionsReady(w) {
+		return
+	}
+	x, ok := s.cfg.Sessions.Get(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "This Claude session has ended.")
+		return
+	}
+	dir := s.cfg.Sessions.UploadDir(x.ID)
+	if dir == "" {
+		writeErr(w, http.StatusServiceUnavailable, "Uploads are not set up in this Console.")
+		return
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		writeErr(w, http.StatusInternalServerError, "The uploads folder could not be made: "+err.Error())
+		return
+	}
+	body := http.MaxBytesReader(w, r.Body, UploadMax)
+	head := make([]byte, 512)
+	n, err := io.ReadFull(body, head)
+	if err != nil && err != io.EOF && !errors.Is(err, io.ErrUnexpectedEOF) {
+		writeErr(w, http.StatusBadRequest, "The file did not arrive whole: "+err.Error())
+		return
+	}
+	head = head[:n]
+	ext := strings.ToLower(path.Ext(r.URL.Query().Get("name")))
+	if !plainExt.MatchString(ext) {
+		ext = pictureExt[http.DetectContentType(head)]
+	}
+	var f *os.File
+	for range 10 {
+		var b [2]byte
+		_, _ = rand.Read(b[:])
+		name := fmt.Sprintf("%s-%x%s", time.Now().Format("20060102-150405"), b, ext)
+		f, err = os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if !errors.Is(err, fs.ErrExist) {
+			break
+		}
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "The file could not be kept: "+err.Error())
+		return
+	}
+	_, err = f.Write(head)
+	if err == nil {
+		_, err = io.Copy(f, body)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		if _, big := errors.AsType[*http.MaxBytesError](err); big {
+			writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("This file is larger than %d MB, the most the Console takes.", UploadMax>>20))
+			return
+		}
+		writeErr(w, http.StatusBadRequest, "The file did not arrive whole: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"path": f.Name()})
 }
 
 // sessionTerminal attaches a WebSocket to a running session's tmux session.

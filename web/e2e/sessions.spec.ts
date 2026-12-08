@@ -127,6 +127,67 @@ test('on the phone, the key row and the composer type into the session', async (
   await expect(page.getByRole('heading', { name: 'This session has ended' })).toBeVisible();
 });
 
+test('on the phone, a file sent from the composer lands on the Host and its path is added to the draft, unsent', async ({ page }) => {
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  await page.getByRole('button', { name: /^app/ }).click();
+  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('dialog', { name: 'New Claude session' }).getByRole('button', { name: 'Start' }).click();
+  const term = page.locator('.term');
+  await expect(term).toContainText('Claude stand-in ready');
+  const composer = page.getByRole('textbox', { name: 'Message Claude' });
+  const send = page.getByRole('button', { name: 'Attach a file' });
+
+  // The button opens the device's own picker: any file, and no capture, so the phone offers the camera, photos and files.
+  const input = page.locator('.compose input[type="file"]');
+  await expect(input).toHaveCount(1);
+  expect(await input.getAttribute('capture')).toBeNull();
+  expect(await input.getAttribute('accept')).toBeNull();
+  const chooser = page.waitForEvent('filechooser');
+  await send.click();
+  const png = Buffer.from('\x89PNG\r\n\x1a\nfake picture', 'binary');
+  await (await chooser).setFiles({ name: 'Screenshot.PNG', mimeType: 'image/png', buffer: png });
+
+  await expect(composer).toHaveValue(/^\/\S+\/Library\/Caches\/Console\/uploads\/[0-9a-f]{8}\/\d{8}-\d{6}-[0-9a-f]{4}\.png $/);
+  const path = (await composer.inputValue()).trim();
+  expect(path.startsWith(realpathSync(c.home)) || path.startsWith(c.home)).toBe(true);
+  expect(readFileSync(path)).toEqual(png);
+  // Nothing was sent: the stand-in got no line with it.
+  await page.waitForTimeout(300);
+  await expect(term).not.toContainText('got ');
+
+  // A second file is added after what is already in the draft, with a space.
+  await composer.fill('look at');
+  await input.setInputFiles({ name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('# notes') });
+  await expect(composer).toHaveValue(/^look at \/\S+\.md $/);
+
+  // While it uploads the button shows a spinner and cannot be pressed again.
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  await page.route('**/upload?*', async (route) => { await held; await route.continue(); });
+  await input.setInputFiles({ name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('a') });
+  await expect(page.getByRole('button', { name: 'Attaching' })).toBeDisabled();
+  await expect(page.locator('.compose .spin')).toBeVisible();
+  release();
+  await expect(send).toBeEnabled();
+  await page.unroute('**/upload?*');
+
+  // Refused: the reason under the composer; the draft is left as it was; the next file clears it.
+  const before = await composer.inputValue();
+  await page.route('**/upload?*', (route) => route.fulfill({ status: 413, contentType: 'application/json',
+    body: JSON.stringify({ error: 'This file is larger than 25 MB, the most the Console takes.' }) }));
+  await input.setInputFiles({ name: 'big.mov', mimeType: 'video/quicktime', buffer: Buffer.from('x') });
+  const err = page.locator('.termbar > .field-err');
+  await expect(err).toHaveText('This file is larger than 25 MB, the most the Console takes.');
+  await expect(composer).toHaveValue(before);
+  await page.unroute('**/upload?*');
+  await input.setInputFiles({ name: 'b.txt', mimeType: 'text/plain', buffer: Buffer.from('b') });
+  await expect(err).toHaveCount(0);
+
+  // The field keeps room to type beside 📎, Insert and Send.
+  expect((await composer.boundingBox())!.width).toBeGreaterThanOrEqual(120);
+});
+
 test('Scrollback shows the session as text, finds in it from the newest match, and Back returns', async ({ page }) => {
   // xterm sizes its cells by canvas metrics and spaces the page's text to them; on a phone the two
   // differ (the page draws Plex Mono about 1.5% wider). Narrow the canvas's by 3% to be such a phone.

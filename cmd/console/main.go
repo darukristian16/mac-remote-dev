@@ -61,6 +61,7 @@ func main() {
 		heartbeat = flag.Duration("heartbeat", 15*time.Second, "interval of the live stream's ping")
 		confPath  = flag.String("config", "", "the central Console config file (default: config.json next to --state-dir; required with --dev-listen)")
 		homeDir   = flag.String("home", "", "the owner's home folder, ~ (default: the current user's; tests only)")
+		uploads   = flag.String("uploads", "", "the folder files sent from the page land in, one folder per session (default: ~/Library/Caches/Console/uploads, so macOS may clear it)")
 		hookSock  = flag.String("hook-socket", "", "the Host-only socket `console hook` sends Claude Code's hook events to (default: console.sock next to the config file)")
 	)
 	flag.Parse()
@@ -111,8 +112,11 @@ func main() {
 	// Claude sessions run in tmux sessions that outlive the Console; a restarted Console takes over
 	// the ones still running (ADR 0006).
 	cfg.Hub = server.NewHub()
+	if *uploads == "" {
+		*uploads = filepath.Join(cfg.Projects.Home(), "Library", "Caches", "Console", "uploads")
+	}
 	cfg.Sessions = sessions.New(sessions.Options{Programs: progs, OnChange: func() { cfg.Hub.Notify("sessions") },
-		ProjectOf: cfg.Projects.Of, Board: filepath.Join(filepath.Dir(confFile), "sessions.json")})
+		ProjectOf: cfg.Projects.Of, Board: filepath.Join(filepath.Dir(confFile), "sessions.json"), Uploads: *uploads})
 	go cfg.Sessions.Run(ctx)
 	cfg.Transcripts = transcripts.New(filepath.Join(cfg.Projects.Home(), ".claude", "projects"))
 

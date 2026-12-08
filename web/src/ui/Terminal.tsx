@@ -6,10 +6,12 @@
  *
  * On a touch screen a bar under the terminal holds the keys a phone keyboard lacks and a composer:
  * a native text field (dictation, autocorrect) whose Send types the text into Claude, then Enter, and
- * whose Insert types it without Enter.
+ * whose Insert types it without Enter. Its 📎 sends a file or photo to the Host (the device's own
+ * picker: camera, photos, files) and adds the path it landed at to the text, unsent.
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { ArrowDown, ArrowUp, CornerDownLeft, type LucideIcon } from 'lucide-preact';
+import { ArrowDown, ArrowUp, CornerDownLeft, Paperclip, type LucideIcon } from 'lucide-preact';
+import { FieldError } from './Field';
 import { Icon } from './Icon';
 import { Section } from './Page';
 import { Terminal as XTerm } from '@xterm/xterm';
@@ -84,6 +86,9 @@ export function Terminal({ id, label, readOnly, onState }: {
   const t = useStore(theme);
   const [connected, setConnected] = useState(false);
   const [draft, setDraft] = useState('');
+  const picker = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadErr, setUploadErr] = useState('');
 
   // One xterm and one connection per session shown.
   useEffect(() => {
@@ -179,6 +184,26 @@ export function Terminal({ id, label, readOnly, onState }: {
     send(draft);
     setDraft('');
   };
+  /** Sends the picked file to the session's uploads folder; its path joins the draft, unsent. */
+  const onPick = async () => {
+    const f = picker.current?.files?.[0];
+    if (picker.current) picker.current.value = '';
+    if (!f) return;
+    setUploading(true);
+    setUploadErr('');
+    try {
+      const res = await fetch(`/api/sessions/${encodeURIComponent(id)}/upload?name=${encodeURIComponent(f.name)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f,
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.path) throw new Error(body.error || `The file could not be attached (${res.status}).`);
+      setDraft((d) => `${d}${d === '' || d.endsWith(' ') ? '' : ' '}${body.path} `);
+    } catch (e) {
+      setUploadErr(e instanceof TypeError ? 'The file could not be attached: the Host did not answer.' : (e as Error).message);
+    } finally {
+      setUploading(false);
+    }
+  };
   const onSubmit = (e: Event) => {
     e.preventDefault();
     if (disabled || draft === '') return;
@@ -200,6 +225,12 @@ export function Terminal({ id, label, readOnly, onState }: {
           ))}
         </div>
         <form class="compose" onSubmit={onSubmit}>
+          <input ref={picker} type="file" hidden onChange={onPick} />
+          <button type="button" class="iconbtn" aria-label={uploading ? 'Attaching' : 'Attach a file'} aria-busy={uploading}
+            disabled={disabled || uploading} onPointerDown={keepFocus} onMouseDown={keepFocus}
+            onClick={() => { setUploadErr(''); picker.current?.click(); }}>
+            {uploading ? <span class="spin" aria-hidden="true" /> : <Icon of={Paperclip} />}
+          </button>
           <label class="sr" for={`compose-${id}`}>Message Claude</label>
           <input id={`compose-${id}`} class="field" type="text" value={draft} placeholder="Message Claude" enterkeyhint="send"
             autocomplete="off" disabled={disabled} onInput={(e) => setDraft(e.currentTarget.value)} />
@@ -208,6 +239,7 @@ export function Terminal({ id, label, readOnly, onState }: {
           <button type="submit" class="btn btn-primary" disabled={disabled || draft === ''}
             onPointerDown={keepFocus} onMouseDown={keepFocus}>Send</button>
         </form>
+        {uploadErr && <FieldError reason={uploadErr} />}
       </div>
     </>
   );
