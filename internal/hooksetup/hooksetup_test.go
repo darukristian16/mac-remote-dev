@@ -167,3 +167,65 @@ func TestRefusesAFileItCannotRead(t *testing.T) {
 		t.Fatal("a refused file was changed")
 	}
 }
+
+// Claude Code rewrites settings.json with its own key order and may add groups after ours; a run
+// then has nothing to do. Seen live: every setup run said "changed" and made a backup.
+func TestInstallAcceptsItsHookAfterClaudeRewritesTheFile(t *testing.T) {
+	cmd := Command(bin)
+	q, _ := json.Marshal(cmd)
+	ourGroup := `{"hooks": [{"type": "command", "command": ` + string(q) + `, "timeout": 5, "async": true}]}`
+	var evs []string
+	for _, ev := range Events {
+		groups := ourGroup
+		if ev == "Stop" {
+			groups += `, {"hooks": [{"type": "command", "command": "say done"}]}`
+		}
+		evs = append(evs, `"`+ev+`": [`+groups+`]`)
+	}
+	body := "{\n  \"advisorModel\": \"opus\",\n  \"hooks\": {" + strings.Join(evs, ", ") + "}\n}\n"
+	p := write(t, body)
+	res, err := Install(p, cmd)
+	if err != nil || res.Changed || res.Backup != "" {
+		t.Fatalf("run on a rewritten file: %+v %v", res, err)
+	}
+	if read(t, p) != body || len(backups(t, p)) != 0 {
+		t.Fatal("the run wrote something")
+	}
+}
+
+// A Console hook that differs from the wanted one, or is there twice, is still put right.
+func TestInstallRepairsAStaleOrDoubledHook(t *testing.T) {
+	cmd := Command(bin)
+	q, _ := json.Marshal(cmd)
+	for name, groups := range map[string]string{
+		"not async":   `{"hooks": [{"type": "command", "command": ` + string(q) + `, "timeout": 5}]}`,
+		"old timeout": `{"hooks": [{"type": "command", "command": ` + string(q) + `, "timeout": 30, "async": true}]}`,
+		"matcher":     `{"matcher": "Bash", "hooks": [{"type": "command", "command": ` + string(q) + `, "timeout": 5, "async": true}]}`,
+		"twice": `{"hooks": [{"type": "command", "command": ` + string(q) + `, "timeout": 5, "async": true}]}, ` +
+			`{"hooks": [{"type": "command", "command": ` + string(q) + `, "timeout": 5, "async": true}]}`,
+		"shared group": `{"hooks": [{"type": "command", "command": "say hi"}, {"type": "command", "command": ` + string(q) + `, "timeout": 5, "async": true}]}`,
+	} {
+		var evs []string
+		for _, ev := range Events {
+			evs = append(evs, `"`+ev+`": [`+groups+`]`)
+		}
+		p := write(t, `{"hooks": {`+strings.Join(evs, ", ")+`}}`)
+		res, err := Install(p, cmd)
+		if err != nil || !res.Changed {
+			t.Fatalf("%s: %+v %v", name, res, err)
+		}
+		var doc struct {
+			Hooks map[string][]map[string]any `json:"hooks"`
+		}
+		if err := json.Unmarshal([]byte(read(t, p)), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(read(t, p), string(q)); n != len(Events) || strings.Contains(read(t, p), "matcher") {
+			t.Fatalf("%s: %d Console hooks, want %d", name, n, len(Events))
+		}
+		res2, _ := Install(p, cmd)
+		if res2.Changed {
+			t.Fatalf("%s: second run changed again", name)
+		}
+	}
+}

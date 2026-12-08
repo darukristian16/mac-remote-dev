@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -82,14 +83,15 @@ func edit(path, command string, install bool) (Result, error) {
 				return Result{}, fmt.Errorf("%s: hooks.%s: %w", path, ev, err)
 			}
 		}
+		if install && alreadyRight(groups, command) {
+			continue // left byte for byte: Claude Code reorders keys when it saves the file
+		}
 		kept, err := withoutOurs(groups, command)
 		if err != nil {
 			return Result{}, fmt.Errorf("%s: hooks.%s: %w", path, ev, err)
 		}
 		if install {
-			g, _ := json.Marshal(map[string]any{"hooks": []map[string]any{{
-				"type": "command", "command": command, "async": true, "timeout": Timeout,
-			}}})
+			g, _ := json.Marshal(wantGroup(command))
 			kept = append(kept, g)
 		}
 		if len(kept) == 0 {
@@ -140,6 +142,44 @@ func edit(path, command string, install bool) (Result, error) {
 		return Result{}, err
 	}
 	return res, nil
+}
+
+// wantGroup is the matcher group Install puts in each event.
+func wantGroup(command string) map[string]any {
+	return map[string]any{"hooks": []any{map[string]any{
+		"type": "command", "command": command, "async": true, "timeout": float64(Timeout),
+	}}}
+}
+
+// alreadyRight reports whether an event's groups hold exactly one Console handler, alone in a
+// group equal to the wanted one in content, whatever its key order or place among the groups.
+func alreadyRight(groups []json.RawMessage, command string) bool {
+	found := false
+	for _, g := range groups {
+		var v struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		}
+		if json.Unmarshal(g, &v) != nil {
+			return false
+		}
+		n := 0
+		for _, h := range v.Hooks {
+			if ours(h.Command, command) {
+				n++
+			}
+		}
+		if n == 0 {
+			continue
+		}
+		var got map[string]any
+		if found || n != 1 || json.Unmarshal(g, &got) != nil || !reflect.DeepEqual(got, wantGroup(command)) {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 // withoutOurs drops the Console's handlers from each matcher group, and groups left with none.
