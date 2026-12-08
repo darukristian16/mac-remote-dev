@@ -8,9 +8,9 @@
 
 - [x] Key bar sends the right sequences (arrows follow the cursor-key mode); keys never take focus, so the keyboard stays open; the tab bar steps aside while typing and the terminal stays above the bar
 - [x] Manual (Phone, 2026-12-07): ↓ ⏎ answered Claude's menu; the composer sent a prompt; Claude's prompt stayed visible above the bar
-- [ ] Manual (Phone): Shift+Tab cycles Claude's mode
+- [x] Manual (Phone): Shift+Tab cycles Claude's mode (2026-12-08)
 - [x] Composer: Send types the text, then Enter; Insert types it without Enter
-- [ ] Manual (Phone): dictation into the composer works
+- [x] Manual (Phone): dictation into the composer works (2026-12-08)
 - [ ] Reader view shows the pane's history, readable and searchable on the Phone
 - [ ] Upload lands in a Console-owned folder on the Host and inserts its path
 - [x] Playwright tests for key bar and composer against a stand-in program
