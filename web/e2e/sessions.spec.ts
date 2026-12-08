@@ -115,6 +115,15 @@ test('on the phone, the key row and the composer type into the session', async (
 });
 
 test('Scrollback shows the session as text, finds in it from the newest match, and Back returns', async ({ page }) => {
+  // xterm sizes its cells by canvas metrics and spaces the page's text to them; on a phone the two
+  // differ (the page draws Plex Mono about 1.5% wider). Narrow the canvas's by 3% to be such a phone.
+  await page.addInitScript(() => {
+    const m = OffscreenCanvasRenderingContext2D.prototype.measureText;
+    OffscreenCanvasRenderingContext2D.prototype.measureText = function (t: string) {
+      const r = m.call(this, t);
+      return new Proxy(r, { get: (o, k) => (k === 'width' ? o.width * 0.97 : Reflect.get(o, k)) });
+    };
+  });
   await page.goto(c.url);
   await tab(page, 'Projects').click();
   await page.getByRole('button', { name: /^app/ }).click();
@@ -139,6 +148,20 @@ test('Scrollback shows the session as text, finds in it from the newest match, a
     return el.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight);
   };
   const termWidth = await term.evaluate(inner);
+  // The terminal's cell, from what it drew: four cells of "got ".
+  const cellOf = (el: Element) => {
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    while (w.nextNode()) {
+      const n = w.currentNode as Text, i = n.data.indexOf('got beta');
+      if (i < 0) continue;
+      const r = document.createRange();
+      r.setStart(n, i); r.setEnd(n, i + 4);
+      return r.getBoundingClientRect().width / 4;
+    }
+    return 0;
+  };
+  const termCell = await term.evaluate(cellOf);
+  expect(termCell).toBeGreaterThan(0);
   const termFont = await term.locator('.xterm-rows').evaluate((el) => getComputedStyle(el).fontFamily);
   expect(termFont).toContain('Console Symbols');
 
@@ -151,6 +174,10 @@ test('Scrollback shows the session as text, finds in it from the newest match, a
   // Claude's status-line symbols (⏵⏵, ←) come from the same symbol fallback fonts as the terminal's.
   expect(await text.evaluate((el) => getComputedStyle(el).fontFamily)).toBe(termFont);
 
+  // Its cells are the terminal's cells, not the font's own width (xterm rounds a row's width to a
+  // whole pixel, so they may differ by up to half a pixel over a row).
+  await expect.poll(() => text.evaluate(cellOf).then((x) => Math.abs(x - termCell) < 0.02)).toBe(true);
+  expect(await text.evaluate(cellOf)).toBeLessThanOrEqual(termCell); // a full row is never wider
   // Each character takes whole cells, as in the terminal: the row of ⏺ is 48 cells on one line.
   const row = (el: Element, want: string) => {
     const nodes: Text[] = [];

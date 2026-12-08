@@ -456,11 +456,12 @@ function matches(text: string, q: string): number[] {
 }
 
 /**
- * How far each character of a terminal's text is from whole cells. A character drawn from a fallback
- * font (⏺ from the symbol font, ─ from the device's own) is wider or narrower than a Plex Mono cell,
- * so a row of them wraps where the terminal's did not; xterm evens each to its cells, and so does this:
- * the spacing to add after each, measured once in a hidden copy of the text box, after the fonts the
- * text needs have loaded. Its cells are counted as xterm counts them (wide); a mark, a joiner or a
+ * The spacing that puts a terminal's text in the terminal's own cells. xterm's cell is the canvas's
+ * width of "W" (CharSizeService), and it spaces every row to it (DomRenderer); on a phone the page
+ * draws Plex Mono wider than that, so a full row wrapped here. And a character from a fallback font
+ * (⏺ from the symbol font, ─ from the device's own) is wider or narrower than a cell; xterm evens
+ * each to its cells, and so does this. base is the spacing for every character, each the spacing for
+ * the ones that differ, measured once in a hidden copy of the text box after the fonts have loaded. Its cells are counted as xterm counts them (wide); a mark, a joiner or a
  * variation selector takes none and stays with the character before it (zeroWidth).
  */
 /** Two cells for an East Asian wide character, as in xterm's default table (UnicodeV6.ts in @xterm/xterm). */
@@ -474,10 +475,11 @@ function wide(c: number): boolean {
 
 const zeroWidth = /[\p{Mn}\p{Me}\p{Cf}]/u;
 
-async function cellSpacing(text: string): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
+type Cells = { base: number; each: Map<string, number> };
+
+async function cellSpacing(text: string, room: number): Promise<Cells> {
+  const each = new Map<string, number>();
   const chars = [...new Set(text.match(/[^\x00-\x7e]/gu) ?? [])];
-  if (!chars.length) return out;
   const box = document.createElement('pre');
   box.className = 'prose log';
   box.setAttribute('aria-hidden', 'true');
@@ -485,7 +487,8 @@ async function cellSpacing(text: string): Promise<Map<string, number>> {
   document.body.appendChild(box);
   try {
     const cs = getComputedStyle(box);
-    await document.fonts.load(`${cs.fontSize} ${cs.fontFamily}`, chars.join(''));
+    const font = `${cs.fontSize} ${cs.fontFamily}`;
+    await document.fonts.load(font, 'W' + chars.join(''));
     const width = (c: string) => {
       const e = box.appendChild(document.createElement('span'));
       e.textContent = c.repeat(10);
@@ -493,18 +496,25 @@ async function cellSpacing(text: string): Promise<Map<string, number>> {
       e.remove();
       return w;
     };
-    const cell = width('0');
+    const ctx = new OffscreenCanvas(1, 1).getContext('2d')!;
+    ctx.font = font;
+    // xterm rounds a row of n cells to a whole pixel (DomRenderer); rounding down here keeps a full
+    // row no wider than the terminal's, n being the columns that fit the same room.
+    const raw = ctx.measureText('W').width;
+    const n = Math.max(1, Math.floor(room / raw));
+    const cell = Math.floor(raw * n) / n;
+    const base = cell - width('W');
     for (const c of chars) {
       if (zeroWidth.test(c)) continue;
       const w = width(c);
       if (w < cell / 4) continue;
       const d = (wide(c.codePointAt(0)!) ? 2 : 1) * cell - w;
-      if (Math.abs(d) > 0.01) out.set(c, d);
+      if (Math.abs(d - base) > 0.01) each.set(c, d);
     }
+    return { base, each };
   } finally {
     box.remove();
   }
-  return out;
 }
 
 /**
@@ -558,8 +568,10 @@ export function ScrollbackScreen({ id }: { id: string }) {
   const [err, setErr] = useState('');
   const [q, setQ] = useState('');
   const [at, setAt] = useState(0);
-  const [spacing, setSpacing] = useState(new Map<string, number>());
+  const [cells, setCells] = useState<Cells>({ base: 0, each: new Map() });
+  const spacing = cells.each;
   const current = useRef<HTMLElement>(null);
+  const box = useRef<HTMLPreElement>(null);
   const moved = useRef(false); // the person has scrolled or searched: the page no longer follows the end
 
   useEffect(() => {
@@ -567,7 +579,10 @@ export function ScrollbackScreen({ id }: { id: string }) {
       (r) => setText(r.text), (e: Error) => setErr(e.message));
   }, [id]);
   useEffect(() => {
-    if (text !== null) cellSpacing(text).then(setSpacing, () => {});
+    const el = box.current;
+    if (text === null || !el) return;
+    const cs = getComputedStyle(el);
+    cellSpacing(text, el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)).then(setCells, () => {});
   }, [text]);
   // Opens at the newest line: the page's own bottom, which the tab bar's room is part of. Evening the
   // cells can rewrap the rows a moment later: it stays there unless the person has moved since.
@@ -616,7 +631,7 @@ export function ScrollbackScreen({ id }: { id: string }) {
       parts.push(evened(text.slice(from, end), spacing));
       rows[n] = <Fragment key={n}>{parts}</Fragment>;
     });
-    body = <pre class="prose log">{rows}</pre>;
+    body = <pre ref={box} class="prose log" style={{ letterSpacing: `${cells.base}px` }}>{rows}</pre>;
   }
 
   return (
