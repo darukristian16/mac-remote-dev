@@ -521,6 +521,35 @@ func (s *Supervisor) paneDead(ctx context.Context, name string) (bool, int) {
 	return f[0] == "1", code
 }
 
+// HistoryMax caps the history History gives: past it, only the newest part is kept.
+const HistoryMax = 1 << 20
+
+// History is a Console session's whole pane history and screen as plain text: wrapped lines joined
+// (so the page can wrap them at its own width), no colours, no trailing spaces or blank lines, at
+// most HistoryMax bytes. false if the Console runs no such session.
+func (s *Supervisor) History(ctx context.Context, id string) (string, bool, error) {
+	x, ok := s.Get(id)
+	if !ok {
+		return "", false, nil
+	}
+	out, err := s.tmux(ctx, "capture-pane", "-p", "-J", "-S", "-", "-E", "-", "-t", x.Tmux+":")
+	if err != nil {
+		return "", true, err
+	}
+	ls := strings.Split(clean(out), "\n")
+	for i, l := range ls {
+		ls[i] = strings.TrimRight(l, " \t")
+	}
+	text := strings.TrimRight(strings.Join(ls, "\n"), "\n")
+	if len(text) > HistoryMax {
+		text = text[len(text)-HistoryMax:]
+		if i := strings.IndexByte(text, '\n'); i >= 0 {
+			text = text[i+1:] // from a whole line, which also starts it on a whole character
+		}
+	}
+	return text, true, nil
+}
+
 // capture returns the session's screen and recent history, without colours.
 func (s *Supervisor) capture(ctx context.Context, name string) string {
 	out, err := s.tmux(ctx, "capture-pane", "-p", "-J", "-S", "-200", "-t", name+":")

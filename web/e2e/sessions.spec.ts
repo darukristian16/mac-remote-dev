@@ -54,7 +54,7 @@ test('start a session, use it on the Terminal screen, see it on its Project, and
   await expect(term).toContainText('got hello');
 
   // Back on the Project: one running session (Done: the stand-in sends no hook events); the Projects row counts it.
-  await page.getByRole('button', { name: 'Back' }).click();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
   const row = page.locator('main .row', { hasText: 'Done' });
   await expect(row).toHaveCount(1);
   await tab(page, 'Projects').click();
@@ -112,6 +112,46 @@ test('on the phone, the key row and the composer type into the session', async (
   // ^C interrupts: the stand-in stops and the session ends.
   await keys.getByRole('button', { name: 'Control C' }).click();
   await expect(page.getByRole('heading', { name: 'This session has ended' })).toBeVisible();
+});
+
+test('Scrollback shows the session as text, finds in it from the newest match, and Back returns', async ({ page }) => {
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  await page.getByRole('button', { name: /^app/ }).click();
+  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('dialog', { name: 'New Claude session' }).getByRole('button', { name: 'Start' }).click();
+  const term = page.locator('.term');
+  await expect(term).toContainText('Claude stand-in ready');
+  const composer = page.getByRole('textbox', { name: 'Message Claude' });
+  for (const m of ['alpha one', 'beta', 'alpha two']) {
+    await composer.fill(m);
+    await page.getByRole('button', { name: 'Send' }).click();
+    await expect(term).toContainText(`got ${m}`);
+  }
+
+  await page.getByRole('button', { name: 'Scrollback' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Scrollback');
+  const text = page.locator('main pre.prose');
+  await expect(text).toContainText('got alpha two');
+  await expect(text).toContainText('Claude stand-in ready');
+
+  // Each line is there twice: the terminal's echo and the stand-in's answer. Finding starts at the newest.
+  await page.getByRole('searchbox', { name: 'Find in scrollback' }).fill('ALPHA');
+  await expect(page.getByText('4 of 4')).toBeVisible();
+  await expect(text.locator('mark')).toHaveCount(4);
+  await expect(text.locator('mark[aria-current="true"]')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Previous match' }).click();
+  await expect(page.getByText('3 of 4')).toBeVisible();
+  await page.getByRole('button', { name: 'Next match' }).click();
+  await page.getByRole('button', { name: 'Next match' }).click();
+  await expect(page.getByText('1 of 4')).toBeVisible(); // past the last, back to the first
+  await page.getByRole('searchbox', { name: 'Find in scrollback' }).fill('gamma');
+  await expect(page.getByText('No matches')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Next match' })).toBeDisabled();
+
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(term).toBeVisible();
+  await expect(term).toContainText('got alpha two');
 });
 
 // ---- the Sessions board, fed by Claude Code hooks ---------------------------------------------
@@ -216,7 +256,7 @@ test('a Project lists its past sessions, newest first, and Resume opens one', as
   // Resume: the Terminal screen of the same session; back on the Project it runs, and is past no more.
   await rows.first().getByRole('button', { name: 'Resume task 12' }).click();
   await expect(page.locator('.term')).toContainText('Claude stand-in ready');
-  await page.getByRole('button', { name: 'Back' }).click();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(page.locator('main .section', { hasText: 'Claude sessions' }).locator('.row')).toHaveCount(1);
   await expect(rows).toHaveCount(10);
   await expect(rows.first().locator('.row-title')).toHaveText('task 11');

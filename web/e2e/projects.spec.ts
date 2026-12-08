@@ -99,6 +99,6 @@ test('adding a folder, ~ included, and hiding survive a Console restart; a hidde
   await expect(title(page)).toHaveText('Hidden projects');
   await page.getByRole('button', { name: 'Show noise' }).click();
   await expect(page.getByRole('heading', { name: 'No hidden Projects' })).toBeVisible();
-  await page.getByRole('button', { name: 'Back' }).click();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(rows(page)).toHaveText(['hariku', 'noise', 'notes', '~']);
 });

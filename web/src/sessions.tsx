@@ -4,11 +4,11 @@
  * one. Session status comes from Claude Code hooks, for sessions started anywhere on the Host.
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Plus, SquareTerminal } from 'lucide-preact';
+import { ChevronDown, ChevronUp, Plus, ScrollText, SquareTerminal } from 'lucide-preact';
 import { AppBar } from './ui/AppBar';
 import { Icon } from './ui/Icon';
 import { Empty, Page, Section } from './ui/Page';
-import { FieldError } from './ui/Field';
+import { FieldError, SearchField } from './ui/Field';
 import { Sheet } from './ui/Sheet';
 import { SkeletonRows } from './ui/SkeletonRows';
 import { StatusLabel, type Status } from './ui/StatusShape';
@@ -428,7 +428,11 @@ export function SessionScreen({ id }: { id: string }) {
   }
   const sub = (p?.path ?? x.project) + (x.worktree ? ` · ${x.worktree}` : '');
   return (
-    <Page bar={<AppBar pushed title={p?.name ?? x.project} sub={sub} />}>
+    <Page bar={<AppBar pushed title={p?.name ?? x.project} sub={sub} actions={
+      <button type="button" class="iconbtn" aria-label="Scrollback" onClick={() => push({ s: 'scrollback', id: x.id })}>
+        <Icon of={ScrollText} size="bar" />
+      </button>
+    } />}>
       {state === 'connecting' && <SkeletonRows rows={3} />}
       {state === 'retrying' && (
         <Section><p class="card">{`Lost the connection to this session${why ? ` (${why})` : ''}. Reconnecting…`}</p></Section>
@@ -436,6 +440,78 @@ export function SessionScreen({ id }: { id: string }) {
       <div class="term-fill" hidden={state !== 'open'}>
         <Terminal id={x.id} label={`Claude session in ${p?.name ?? x.project}`} readOnly={!online} onState={onState} />
       </div>
+    </Page>
+  );
+}
+
+// ---- Scrollback: the session's history as text --------------------------------------------------
+
+/** Where each match of q starts in text, ignoring case. */
+function matches(text: string, q: string): number[] {
+  if (q === '') return [];
+  const t = text.toLowerCase(), n = q.toLowerCase(), out: number[] = [];
+  for (let i = t.indexOf(n); i >= 0; i = t.indexOf(n, i + n.length)) out.push(i);
+  return out;
+}
+
+/**
+ * A Console session's pane history as plain text, read once when the screen opens, so it can be read
+ * and searched at the Phone's width. It opens at the newest line; finding starts at the newest match.
+ */
+export function ScrollbackScreen({ id }: { id: string }) {
+  const list = useSessions();
+  const x = list?.find((s) => s.id === id);
+  const p = x && projectOf(x);
+  const [text, setText] = useState<string | null>(null);
+  const [err, setErr] = useState('');
+  const [q, setQ] = useState('');
+  const [at, setAt] = useState(0);
+  const current = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    get<{ text: string }>(`/api/sessions/${encodeURIComponent(id)}/scrollback`).then(
+      (r) => setText(r.text), (e: Error) => setErr(e.message));
+  }, [id]);
+  // Opens at the newest line: the page's own bottom, which the tab bar's room is part of.
+  useEffect(() => { if (text !== null) scrollTo(0, document.documentElement.scrollHeight); }, [text]);
+
+  const found = text === null ? [] : matches(text, q);
+  useEffect(() => setAt(found.length - 1), [q, text]);
+  useEffect(() => current.current?.scrollIntoView({ block: 'center' }), [q, at, text]);
+  const step = (d: number) => setAt((i) => (i + d + found.length) % found.length);
+
+  let body = null;
+  if (text !== null) {
+    const parts = [];
+    let from = 0;
+    found.forEach((i, k) => {
+      parts.push(text.slice(from, i));
+      parts.push(<mark aria-current={k === at ? 'true' : undefined} ref={k === at ? current : undefined}>{text.slice(i, i + q.length)}</mark>);
+      from = i + q.length;
+    });
+    parts.push(text.slice(from));
+    body = <pre class="prose">{parts}</pre>;
+  }
+
+  return (
+    <Page bar={<AppBar pushed title="Scrollback" sub={p?.name ?? x?.project} />}>
+      {err ? <Section><p class="card">{err}</p></Section>
+        : text === null ? <SkeletonRows rows={4} />
+        : <>
+            <Section>
+              <div class="find">
+                <SearchField label="Find in scrollback" value={q} onInput={setQ} />
+                {q !== '' && <span class="meta find-count" aria-live="polite">{found.length ? `${at + 1} of ${found.length}` : 'No matches'}</span>}
+                <button type="button" class="iconbtn" aria-label="Previous match" disabled={!found.length} onClick={() => step(-1)}>
+                  <Icon of={ChevronUp} />
+                </button>
+                <button type="button" class="iconbtn" aria-label="Next match" disabled={!found.length} onClick={() => step(1)}>
+                  <Icon of={ChevronDown} />
+                </button>
+              </div>
+            </Section>
+            <Section>{body}</Section>
+          </>}
     </Page>
   );
 }
