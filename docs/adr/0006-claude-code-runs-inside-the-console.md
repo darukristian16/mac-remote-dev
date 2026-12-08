@@ -14,6 +14,6 @@ Status comes from Claude Code hooks, not from reading the screen. The Console in
 - The terminal is as powerful as Claude: Claude's Bash tool and the `!` prefix run any command. The protection is who can reach the Console (tailnet access rule, device allow-list, WebSocket Origin check), not the terminal. ADR 0003 is amended accordingly.
 - The Console edits a file it does not own (`~/.claude/settings.json`). The setup script merges only its own entries, keeps a backup and changes nothing on a second run.
 - Status has gaps hooks cannot close: `Stop` does not fire when the owner interrupts, and `SessionEnd` does not fire when `claude` is killed. The Console falls back on the pane's state for its own tmux sessions and on transcript age for sessions it does not own.
-- A Console restart leaves the tmux sessions running; the Console adopts them. A Host reboot ends every session; they show as Ended with Resume (`claude --resume <id>`). Nothing resumes on its own.
+- A Console restart leaves the tmux sessions running; the Console adopts them. A Host reboot ends every session; they show as Ended with Resume (`claude --resume <id>`). Nothing resumes on its own. The board is kept in a file so that this holds across the reboot (amended 2026-12-08, issue 22: status was in memory only).
 - Console off (ADR 0005) ends the Claude sessions the Console started, never ones started elsewhere.
 - Answering a permission prompt from a notification or the board (the `PermissionRequest` hook) is possible and deferred to its own issue, because a hook that decides must fail safe.

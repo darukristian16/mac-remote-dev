@@ -19,6 +19,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 	"github.com/darukristian16/mac-remote-dev/internal/terminal"
+	"github.com/darukristian16/mac-remote-dev/internal/transcripts"
 )
 
 // Config is everything the handler depends on. Nothing in it reaches the Host except Programs.
@@ -39,6 +40,8 @@ type Config struct {
 	Projects *projects.Service
 	// Sessions are the Claude sessions the Console starts. Optional.
 	Sessions *sessions.Supervisor
+	// Transcripts reads past Claude sessions from ~/.claude/projects. Optional.
+	Transcripts *transcripts.Reader
 	// Hub tells open event streams that something changed. Optional.
 	Hub *Hub
 }
@@ -92,6 +95,8 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /api/sessions", s.listSessions)
 	mux.HandleFunc("POST /api/sessions", s.startSession)
 	mux.HandleFunc("POST /api/sessions/end", s.endSession)
+	mux.HandleFunc("POST /api/sessions/resume", s.resumeSession)
+	mux.HandleFunc("GET /api/projects/past", s.pastSessions)
 	mux.HandleFunc("GET /api/sessions/{id}/terminal", s.sessionTerminal)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "No such endpoint: "+r.Method+" "+r.URL.Path)
@@ -350,6 +355,85 @@ func (s *srv) endSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, SessionList{Sessions: s.cfg.Sessions.List()})
+}
+
+// belongsTo is the board's rule for which Project a session belongs to: the nearest one above where
+// it ran.
+func (s *srv) belongsTo(project string) transcripts.Belongs {
+	return func(cwd string) bool { return s.cfg.Projects.Of(cwd) == project }
+}
+
+// PastList is the past Claude sessions of a Project, newest first.
+type PastList struct {
+	Past []transcripts.Past `json:"past"`
+}
+
+// pastSessions lists a Project's past sessions (?path=), leaving out any that is running.
+func (s *srv) pastSessions(w http.ResponseWriter, r *http.Request) {
+	if !s.sessionsReady(w) {
+		return
+	}
+	if s.cfg.Transcripts == nil {
+		writeErr(w, http.StatusServiceUnavailable, "Past sessions are not set up in this Console.")
+		return
+	}
+	p, err := s.cfg.Projects.Find(r.URL.Query().Get("path"))
+	if err != nil {
+		writeList(w, projects.List{}, err)
+		return
+	}
+	all, err := s.cfg.Transcripts.List(p.ID, s.belongsTo(p.ID))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "Past sessions could not be read: "+err.Error())
+		return
+	}
+	out := PastList{Past: []transcripts.Past{}}
+	for _, x := range all {
+		if !s.cfg.Sessions.Running(x.ID) {
+			out.Past = append(out.Past, x)
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// resumeSession reads {"path": "...", "id": "..."} and resumes that past session of the Project, in
+// the folder it ran in, which the Console reads from its transcript.
+func (s *srv) resumeSession(w http.ResponseWriter, r *http.Request) {
+	if !s.sessionsReady(w) {
+		return
+	}
+	var body struct {
+		Path string `json:"path"`
+		ID   string `json:"id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "The request is not valid JSON: "+err.Error())
+		return
+	}
+	p, err := s.cfg.Projects.Find(body.Path)
+	if err != nil {
+		writeList(w, projects.List{}, err)
+		return
+	}
+	var past transcripts.Past
+	ok := s.cfg.Transcripts != nil && transcripts.IsID(body.ID)
+	if ok {
+		past, ok = s.cfg.Transcripts.Find(p.ID, body.ID, s.belongsTo(p.ID))
+	}
+	if !ok {
+		writeErr(w, http.StatusNotFound, "No transcript of this session is left in "+p.Path+", so it cannot be resumed.")
+		return
+	}
+	x, err := s.cfg.Sessions.Resume(r.Context(), p.ID, past.ID, past.Cwd, past.Worktree)
+	if errors.Is(err, sessions.ErrRunning) {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "The Claude session could not be resumed. "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, SessionList{Sessions: s.cfg.Sessions.List(), Session: &x})
 }
 
 // sessionTerminal attaches a WebSocket to a running session's tmux session.

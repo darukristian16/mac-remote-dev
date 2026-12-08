@@ -36,6 +36,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
 	"github.com/darukristian16/mac-remote-dev/internal/server"
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
+	"github.com/darukristian16/mac-remote-dev/internal/transcripts"
 	"github.com/darukristian16/mac-remote-dev/web"
 )
 
@@ -111,8 +112,9 @@ func main() {
 	// the ones still running (ADR 0006).
 	cfg.Hub = server.NewHub()
 	cfg.Sessions = sessions.New(sessions.Options{Programs: progs, OnChange: func() { cfg.Hub.Notify("sessions") },
-		ProjectOf: projectOf(cfg.Projects)})
+		ProjectOf: cfg.Projects.Of, Board: filepath.Join(filepath.Dir(confFile), "sessions.json")})
 	go cfg.Sessions.Run(ctx)
+	cfg.Transcripts = transcripts.New(filepath.Join(cfg.Projects.Home(), ".claude", "projects"))
 
 	// Claude Code's hooks report every session's status over a socket only the owner can open.
 	// Without it the Console still serves (it is the owner's way in); the board then shows no status.
@@ -183,23 +185,6 @@ func openProjects(confPath, stateDir, home string, dev bool) (*projects.Service,
 // projectOf maps the folder a Claude session runs in to the Project holding it: the folder itself or
 // the nearest folder above it that is a Project (a worktree lives in <repo>/.claude/worktrees/<name>).
 // A folder in no Project stands for itself.
-func projectOf(ps *projects.Service) func(string) string {
-	return func(cwd string) string {
-		p := filepath.Clean(cwd)
-		if r, err := filepath.EvalSymlinks(p); err == nil {
-			p = r
-		}
-		for d := p; ; d = filepath.Dir(d) {
-			if x, err := ps.Find(d); err == nil {
-				return x.ID
-			}
-			if d == ps.Home() || d == filepath.Dir(d) {
-				return p
-			}
-		}
-	}
-}
-
 // defaultHookSocket is where the installed Console listens (next to its config).
 func defaultHookSocket() string {
 	home, _ := os.UserHomeDir()

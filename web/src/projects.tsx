@@ -15,7 +15,7 @@ import { useHostReachable } from './ui/UnreachableBanner';
 import { ApiError, get, link, post, projectsChanged } from './api';
 import { back, closeSheet, openSheet, push } from './nav';
 import { Store, useStore } from './store';
-import { NewSessionAction, ProjectSessions, running, useSessions, type Session } from './sessions';
+import { NewSessionAction, PastSessions, ProjectSessions, running, useSessions, type Session } from './sessions';
 
 export interface Project { id: string; name: string; path: string; added: boolean; git: boolean }
 export interface ProjectList { projects: Project[]; hidden: Project[] }
@@ -158,6 +158,7 @@ export function ProjectScreen({ id }: { id: string }) {
   return (
     <Page bar={<AppBar pushed title={p.name} sub={p.path} />} action={<NewSessionAction p={p} />}>
       <ProjectSessions p={p} />
+      <PastSessions p={p} />
       <Section>
         <div class="card">
           <div class="kv"><span>Folder</span><span class="mono">{p.path}</span></div>
