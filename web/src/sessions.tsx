@@ -490,7 +490,7 @@ export function ScrollbackScreen({ id }: { id: string }) {
       from = i + q.length;
     });
     parts.push(text.slice(from));
-    body = <pre class="prose">{parts}</pre>;
+    body = <pre class="prose log">{parts}</pre>;
   }
 
   return (

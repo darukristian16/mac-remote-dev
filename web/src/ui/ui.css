@@ -192,6 +192,8 @@ body.kb-open main:has(.term) { height: calc(100dvh - var(--row) - 1px - env(safe
 .find > .search { flex: 1; min-width: 0; }
 .find-count { flex: none; padding: 0 var(--s-1); }
 .iconbtn:disabled { opacity: 0.45; }
+/* a terminal's output as text: the terminal's inner width and symbol fonts, so its rows wrap where they did there */
+.prose.log { padding: var(--s-2); font-family: var(--mono), var(--symbols); }
 .prose mark { background: var(--accent-soft); color: var(--text); }
 .prose mark[aria-current="true"] { background: var(--accent); color: var(--accent-ink); }
 

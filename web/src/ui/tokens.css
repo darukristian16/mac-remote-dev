@@ -34,6 +34,8 @@
   /* Type */
   --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+  /* after --mono wherever a terminal's output is shown: the symbols Claude draws (⏵⏵, ←, ●) and emoji */
+  --symbols: "Console Symbols", "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji";
 
   /* Space: 4, 8, 12, 16, 20, 24, 32 */
   --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 20px; --s-6: 24px; --s-8: 32px;

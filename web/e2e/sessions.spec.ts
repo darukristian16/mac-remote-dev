@@ -129,11 +129,24 @@ test('Scrollback shows the session as text, finds in it from the newest match, a
     await expect(term).toContainText(`got ${m}`);
   }
 
+  // The width the terminal lays its rows out in: Scrollback's text gets the same, so a full row fits
+  // on one line there too instead of wrapping a second time.
+  const inner = (el: Element) => {
+    const s = getComputedStyle(el);
+    return el.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight);
+  };
+  const termWidth = await term.evaluate(inner);
+  const termFont = await term.locator('.xterm-rows').evaluate((el) => getComputedStyle(el).fontFamily);
+  expect(termFont).toContain('Console Symbols');
+
   await page.getByRole('button', { name: 'Scrollback' }).click();
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Scrollback');
   const text = page.locator('main pre.prose');
   await expect(text).toContainText('got alpha two');
   await expect(text).toContainText('Claude stand-in ready');
+  expect(await text.evaluate(inner)).toBe(termWidth);
+  // Claude's status-line symbols (⏵⏵, ←) come from the same symbol fallback fonts as the terminal's.
+  expect(await text.evaluate((el) => getComputedStyle(el).fontFamily)).toBe(termFont);
 
   // Each line is there twice: the terminal's echo and the stand-in's answer. Finding starts at the newest.
   await page.getByRole('searchbox', { name: 'Find in scrollback' }).fill('ALPHA');
