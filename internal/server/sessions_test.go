@@ -29,8 +29,9 @@ type realHost struct {
 	rec    string // where the stand-in writes what it saw
 }
 
-// newRealHost makes the wrapper and the stand-in. behaviour is "wait" (runs until sent /exit) or a
-// line to print before exiting 1 at once.
+// newRealHost makes the wrapper and the stand-in. behaviour is "wait" (runs until sent /exit),
+// "sizes" (writes its terminal's size to rec/sizes at start and on every resize, as Claude redraws on
+// each) or a line to print before exiting 1 at once.
 func newRealHost(t *testing.T, behaviour string) realHost {
 	t.Helper()
 	real, err := exec.LookPath("tmux")
@@ -59,6 +60,12 @@ while IFS= read -r line; do
   echo "got $line"
   case "$line" in *"/exit") echo "$line" > ` + h.rec + `/exit; exit 0;; esac
 done
+`
+	} else if behaviour == "sizes" {
+		body += `stty size >> ` + h.rec + `/sizes
+trap 'stty size >> ` + h.rec + `/sizes' WINCH
+echo "Claude stand-in ready"
+while :; do sleep 1 & wait $!; done
 `
 	} else {
 		body += "echo '" + behaviour + "'\nexit 1\n"
@@ -327,6 +334,46 @@ func TestTerminalCarriesBothWaysAndClosesWhenTheSessionEnds(t *testing.T) {
 			break
 		}
 	}
+}
+
+// Claude redraws for every new width, and tmux keeps the old drawing in the history Scrollback shows:
+// a terminal attaches at the size the page sends first, never at a size of its own on the way.
+func TestTerminalAttachesAtThePagesSizeWithNoOtherSizeOnTheWay(t *testing.T) {
+	h := newRealHost(t, "sizes")
+	home := t.TempDir()
+	mkdir(t, home, "dev/projects/app/.git")
+	c := startConsole(t, h, home)
+	_, s, _ := startSession(t, c, canon(t, filepath.Join(home, "dev/projects/app")), false)
+	before := h.read(t, "sizes")
+
+	ws := dialTerminal(t, c, s.ID, testkit.Phone, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	time.Sleep(500 * time.Millisecond) // the page sizes its terminal once shown, a round trip later
+	must(t, ws.Write(ctx, websocket.MessageText, []byte(`{"cols":48,"rows":29}`)))
+	waitFor(t, func() bool { return strings.HasSuffix(h.read(t, "sizes"), "29 48\n") })
+	time.Sleep(300 * time.Millisecond) // a later size would show up here
+	if got := strings.TrimPrefix(h.read(t, "sizes"), before); got != "29 48\n" {
+		t.Fatalf("sizes after attaching: %q, want only \"29 48\\n\"", got)
+	}
+}
+
+// A page that sends no size first (or bytes first) still gets its terminal.
+func TestTerminalAttachesWithoutASizeFirst(t *testing.T) {
+	h := newRealHost(t, "wait")
+	home := t.TempDir()
+	mkdir(t, home, "dev/projects/app/.git")
+	c := startConsole(t, h, home)
+	_, s, _ := startSession(t, c, canon(t, filepath.Join(home, "dev/projects/app")), false)
+
+	ws := dialTerminal(t, c, s.ID, testkit.Phone, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	must(t, ws.Write(ctx, websocket.MessageBinary, []byte("first\r")))
+	readUntil(t, ctx, ws, "got first")
+
+	ws2 := dialTerminal(t, c, s.ID, testkit.Phone, "")
+	readUntil(t, ctx, ws2, "got first") // tmux draws the screen on attach, with no size sent
 }
 
 func TestTerminalRefusesStrangersForeignPagesAndEndedSessions(t *testing.T) {
