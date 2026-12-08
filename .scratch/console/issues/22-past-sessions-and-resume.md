@@ -4,11 +4,11 @@
 
 **Blocked by:** 21
 
-**Status:** in-progress (code and tests on branch `console/22-past-sessions-resume`; Phone and reboot checks left)
+**Status:** done (PR #9; Phone and reboot checks passed 2026-12-08)
 
 - [x] Past sessions per Project, newest first, read only from the transcripts
 - [x] Resume opens a tmux session of its own with the same conversation, and its Terminal screen
-- [ ] After a Host reboot, sessions the Console knew show as Ended with Resume (manual)
+- [x] After a Host reboot, sessions the Console knew show as Ended with Resume (manual)
 - [x] API-seam tests on a temporary `~/.claude/projects/` with recorded transcripts
 
 Spec: `.scratch/console/SPEC.md`.
