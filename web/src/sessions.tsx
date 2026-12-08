@@ -166,6 +166,11 @@ function projectName(x: Session): string {
   return projectOf(x)?.name ?? x.project.split('/').filter(Boolean).pop() ?? x.project;
 }
 
+/** A board row's title: its Project and when it started, so rows of one Project can be told apart (unless started in the same minute). */
+function boardName(x: Session): string {
+  return `${projectName(x)} · ${clock.format(new Date(x.started))}`;
+}
+
 /** The Sessions tab: every Claude session on the Host, grouped by Session status, Needs you first. */
 export function SessionsBoard() {
   const list = useSessions();
@@ -191,7 +196,7 @@ export function SessionsBoard() {
         const xs = list.filter((x) => x.status === g).sort(newest);
         return xs.length > 0 && (
           <Section key={g} title={STATUS[g].word}>
-            <div class="list">{xs.map((x) => <SessionRow key={x.id} x={x} title={projectName(x)} />)}</div>
+            <div class="list">{xs.map((x) => <SessionRow key={x.id} x={x} title={boardName(x)} />)}</div>
           </Section>
         );
       })}

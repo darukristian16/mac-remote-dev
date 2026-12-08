@@ -143,6 +143,8 @@ test('the Sessions board groups every session by status, Needs you first', async
   const needs = page.locator('main .section', { hasText: 'Needs you' }).locator('.row');
   await expect(needs).toContainText('app');
   await expect(needs).toContainText('Needs you · Manual');
+  // Its title says when it started, so two rows of one Project differ.
+  await expect(needs.locator('.row-title')).toHaveText(/^app · \d{1,2}[:.]\d{2}(\s[AP]M)?$/);
   await expect(needs).toContainText('Asks to use Bash: Create empty file made-by-claude.txt');
   // A session the Console did not start opens nothing.
   await expect(needs.getByRole('button')).toHaveCount(0);
