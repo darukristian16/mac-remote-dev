@@ -101,6 +101,19 @@ test('on the phone, the key row and the composer type into the session', async (
   await expect(term).toContainText('got hello from the phone');
   await expect(composer).toHaveValue('');
 
+  // Insert types the text without Enter: Claude gets it only with the next Enter; focus stays put.
+  await composer.focus();
+  await composer.fill('first half');
+  await page.getByRole('button', { name: 'Insert' }).click();
+  await expect(term).toContainText('first half');
+  await expect(composer).toHaveValue('');
+  await expect(composer).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Insert' })).toBeDisabled();
+  await composer.fill(' and the rest');
+  await page.getByRole('button', { name: 'Send' }).click();
+  // One row, as the stand-in got one line (xterm's rows read as one text, so match a row).
+  await expect(term.locator('.xterm-rows > div', { hasText: 'got first half and the rest' })).toHaveCount(1);
+
   // A key sends its sequence (the terminal echoes ↓ as ^[[B); Enter ends the line; focus stays put.
   await composer.focus();
   const keys = page.getByRole('group', { name: 'Terminal keys' });
