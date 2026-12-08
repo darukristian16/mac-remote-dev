@@ -3,7 +3,8 @@
  * board, a Project's sessions, the sheets that start and end one, and the Terminal screen that shows
  * one. Session status comes from Claude Code hooks, for sessions started anywhere on the Host.
  */
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { Fragment, type ComponentChildren, type JSX } from 'preact';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ChevronDown, ChevronUp, Plus, ScrollText, SquareTerminal } from 'lucide-preact';
 import { AppBar } from './ui/AppBar';
 import { Icon } from './ui/Icon';
@@ -455,6 +456,97 @@ function matches(text: string, q: string): number[] {
 }
 
 /**
+ * How far each character of a terminal's text is from whole cells. A character drawn from a fallback
+ * font (⏺ from the symbol font, ─ from the device's own) is wider or narrower than a Plex Mono cell,
+ * so a row of them wraps where the terminal's did not; xterm evens each to its cells, and so does this:
+ * the spacing to add after each, measured once in a hidden copy of the text box, after the fonts the
+ * text needs have loaded. Its cells are counted as xterm counts them (wide); a mark, a joiner or a
+ * variation selector takes none and stays with the character before it (zeroWidth).
+ */
+/** Two cells for an East Asian wide character, as in xterm's default table (UnicodeV6.ts in @xterm/xterm). */
+function wide(c: number): boolean {
+  return c >= 0x1100 && (c <= 0x115f || c === 0x2329 || c === 0x232a
+    || (c >= 0x2e80 && c <= 0xa4cf && c !== 0x303f) || (c >= 0xac00 && c <= 0xd7a3)
+    || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe10 && c <= 0xfe19) || (c >= 0xfe30 && c <= 0xfe6f)
+    || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6)
+    || (c >= 0x20000 && c <= 0x2fffd) || (c >= 0x30000 && c <= 0x3fffd));
+}
+
+const zeroWidth = /[\p{Mn}\p{Me}\p{Cf}]/u;
+
+async function cellSpacing(text: string): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  const chars = [...new Set(text.match(/[^\x00-\x7e]/gu) ?? [])];
+  if (!chars.length) return out;
+  const box = document.createElement('pre');
+  box.className = 'prose log';
+  box.setAttribute('aria-hidden', 'true');
+  box.style.cssText = 'position: absolute; top: 0; left: 0; visibility: hidden; white-space: pre';
+  document.body.appendChild(box);
+  try {
+    const cs = getComputedStyle(box);
+    await document.fonts.load(`${cs.fontSize} ${cs.fontFamily}`, chars.join(''));
+    const width = (c: string) => {
+      const e = box.appendChild(document.createElement('span'));
+      e.textContent = c.repeat(10);
+      const w = e.getBoundingClientRect().width / 10;
+      e.remove();
+      return w;
+    };
+    const cell = width('0');
+    for (const c of chars) {
+      if (zeroWidth.test(c)) continue;
+      const w = width(c);
+      if (w < cell / 4) continue;
+      const d = (wide(c.codePointAt(0)!) ? 2 : 1) * cell - w;
+      if (Math.abs(d) > 0.01) out.set(c, d);
+    }
+  } finally {
+    box.remove();
+  }
+  return out;
+}
+
+/**
+ * s with each run of characters that take the same spacing in a span that adds it; a zero-width
+ * character after one stays in its span, so the two are drawn as one.
+ */
+function evened(s: string, spacing: Map<string, number>): ComponentChildren {
+  if (!spacing.size) return s;
+  const out: ComponentChildren[] = [];
+  let plain = '', run = '', d = 0;
+  const endRun = () => {
+    if (run) out.push(<span style={{ letterSpacing: `${d}px` }}>{run}</span>);
+    run = '';
+  };
+  for (const c of s) {
+    const v = spacing.get(c);
+    if (v === undefined && run && zeroWidth.test(c)) {
+      run += c;
+      continue;
+    }
+    if (v === undefined) {
+      endRun();
+      plain += c;
+      continue;
+    }
+    if (plain) out.push(plain);
+    plain = '';
+    if (v !== d) endRun();
+    run += c;
+    d = v;
+  }
+  endRun();
+  if (plain) out.push(plain);
+  return out;
+}
+
+/** One line of the text, evened; its own component, so an unchanged line is not drawn again. */
+function Line({ s, spacing }: { s: string; spacing: Map<string, number> }) {
+  return <>{evened(s, spacing)}</>;
+}
+
+/**
  * A Console session's pane history as plain text, read once when the screen opens, so it can be read
  * and searched at the Phone's width. It opens at the newest line; finding starts at the newest match.
  */
@@ -466,31 +558,65 @@ export function ScrollbackScreen({ id }: { id: string }) {
   const [err, setErr] = useState('');
   const [q, setQ] = useState('');
   const [at, setAt] = useState(0);
+  const [spacing, setSpacing] = useState(new Map<string, number>());
   const current = useRef<HTMLElement>(null);
+  const moved = useRef(false); // the person has scrolled or searched: the page no longer follows the end
 
   useEffect(() => {
     get<{ text: string }>(`/api/sessions/${encodeURIComponent(id)}/scrollback`).then(
       (r) => setText(r.text), (e: Error) => setErr(e.message));
   }, [id]);
-  // Opens at the newest line: the page's own bottom, which the tab bar's room is part of.
-  useEffect(() => { if (text !== null) scrollTo(0, document.documentElement.scrollHeight); }, [text]);
+  useEffect(() => {
+    if (text !== null) cellSpacing(text).then(setSpacing, () => {});
+  }, [text]);
+  // Opens at the newest line: the page's own bottom, which the tab bar's room is part of. Evening the
+  // cells can rewrap the rows a moment later: it stays there unless the person has moved since.
+  useEffect(() => {
+    const stop = () => { moved.current = true; };
+    const on = ['touchstart', 'wheel', 'keydown'] as const;
+    on.forEach((e) => addEventListener(e, stop, { passive: true }));
+    return () => on.forEach((e) => removeEventListener(e, stop));
+  }, []);
+  useEffect(() => {
+    if (text !== null && !moved.current) scrollTo(0, document.documentElement.scrollHeight);
+  }, [text, spacing]);
 
-  const found = text === null ? [] : matches(text, q);
+  // The text's lines, evened once; finding redraws only the lines with a match (a match is in one line).
+  const lines = useMemo(() => {
+    if (text === null) return [];
+    const out: { from: number; s: string; el: JSX.Element }[] = [];
+    let from = 0;
+    text.split('\n').forEach((l, i, all) => {
+      const s = i < all.length - 1 ? l + '\n' : l;
+      out.push({ from, s, el: <Line key={i} s={s} spacing={spacing} /> });
+      from += s.length;
+    });
+    return out;
+  }, [text, spacing]);
+  const found = useMemo(() => (text === null ? [] : matches(text, q)), [text, q]);
   useEffect(() => setAt(found.length - 1), [q, text]);
-  useEffect(() => current.current?.scrollIntoView({ block: 'center' }), [q, at, text]);
+  useEffect(() => current.current?.scrollIntoView({ block: 'center' }), [q, at, text, spacing]);
   const step = (d: number) => setAt((i) => (i + d + found.length) % found.length);
 
   let body = null;
   if (text !== null) {
-    const parts = [];
-    let from = 0;
-    found.forEach((i, k) => {
-      parts.push(text.slice(from, i));
-      parts.push(<mark aria-current={k === at ? 'true' : undefined} ref={k === at ? current : undefined}>{text.slice(i, i + q.length)}</mark>);
-      from = i + q.length;
+    const rows = lines.map((l) => l.el);
+    let k = 0;
+    lines.forEach((l, n) => {
+      const end = l.from + l.s.length;
+      if (k >= found.length || found[k] >= end) return;
+      const parts = [];
+      let from = l.from;
+      for (; k < found.length && found[k] < end; k++) {
+        const i = found[k];
+        parts.push(evened(text.slice(from, i), spacing));
+        parts.push(<mark aria-current={k === at ? 'true' : undefined} ref={k === at ? current : undefined}>{evened(text.slice(i, i + q.length), spacing)}</mark>);
+        from = i + q.length;
+      }
+      parts.push(evened(text.slice(from, end), spacing));
+      rows[n] = <Fragment key={n}>{parts}</Fragment>;
     });
-    parts.push(text.slice(from));
-    body = <pre class="prose log">{parts}</pre>;
+    body = <pre class="prose log">{rows}</pre>;
   }
 
   return (
@@ -500,7 +626,7 @@ export function ScrollbackScreen({ id }: { id: string }) {
         : <>
             <Section>
               <div class="find">
-                <SearchField label="Find in scrollback" value={q} onInput={setQ} />
+                <SearchField label="Find in scrollback" value={q} onInput={(v) => { moved.current = true; setQ(v); }} />
                 {q !== '' && <span class="meta find-count" aria-live="polite">{found.length ? `${at + 1} of ${found.length}` : 'No matches'}</span>}
                 <button type="button" class="iconbtn" aria-label="Previous match" disabled={!found.length} onClick={() => step(-1)}>
                   <Icon of={ChevronUp} />

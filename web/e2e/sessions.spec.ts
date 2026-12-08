@@ -123,7 +123,10 @@ test('Scrollback shows the session as text, finds in it from the newest match, a
   const term = page.locator('.term');
   await expect(term).toContainText('Claude stand-in ready');
   const composer = page.getByRole('textbox', { name: 'Message Claude' });
-  for (const m of ['alpha one', 'beta', 'alpha two']) {
+  // ⏺ (Claude's bullet) draws from the symbol font, wider than a mono cell: "got " and 44 of them
+  // are a full 48-column row.
+  const dots = '⏺'.repeat(44);
+  for (const m of ['alpha one', 'beta', dots, 'alpha two']) {
     await composer.fill(m);
     await page.getByRole('button', { name: 'Send' }).click();
     await expect(term).toContainText(`got ${m}`);
@@ -148,6 +151,30 @@ test('Scrollback shows the session as text, finds in it from the newest match, a
   // Claude's status-line symbols (⏵⏵, ←) come from the same symbol fallback fonts as the terminal's.
   expect(await text.evaluate((el) => getComputedStyle(el).fontFamily)).toBe(termFont);
 
+  // Each character takes whole cells, as in the terminal: the row of ⏺ is 48 cells on one line.
+  const row = (el: Element, want: string) => {
+    const nodes: Text[] = [];
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    while (w.nextNode()) nodes.push(w.currentNode as Text);
+    const all = nodes.map((n) => n.data).join('');
+    const at = (i: number): [Text, number] => {
+      for (const n of nodes) { if (i <= n.data.length) return [n, i]; i -= n.data.length; }
+      throw new Error('past the end');
+    };
+    const box = (from: number, to: number) => {
+      const r = document.createRange();
+      r.setStart(...at(from)); r.setEnd(...at(to));
+      return r.getBoundingClientRect();
+    };
+    const i = all.indexOf(want);
+    const line = box(i, i + want.length), cells4 = box(i, i + 4);
+    return { width: line.width, height: line.height, cell: cells4.width / 4, lineHeight: parseFloat(getComputedStyle(el).lineHeight) };
+  };
+  await expect.poll(async () => {
+    const r = await text.evaluate(row, `got ${dots}`);
+    return r.height < 1.5 * r.lineHeight && Math.abs(r.width - 48 * r.cell) < 1;
+  }).toBe(true);
+
   // Each line is there twice: the terminal's echo and the stand-in's answer. Finding starts at the newest.
   await page.getByRole('searchbox', { name: 'Find in scrollback' }).fill('ALPHA');
   await expect(page.getByText('4 of 4')).toBeVisible();
@@ -158,6 +185,10 @@ test('Scrollback shows the session as text, finds in it from the newest match, a
   await page.getByRole('button', { name: 'Next match' }).click();
   await page.getByRole('button', { name: 'Next match' }).click();
   await expect(page.getByText('1 of 4')).toBeVisible(); // past the last, back to the first
+  // A match with an evened character in it is still one match, marked whole.
+  await page.getByRole('searchbox', { name: 'Find in scrollback' }).fill(`got ${dots}`);
+  await expect(page.getByText('1 of 1')).toBeVisible();
+  await expect(text.locator('mark')).toHaveText(`got ${dots}`);
   await page.getByRole('searchbox', { name: 'Find in scrollback' }).fill('gamma');
   await expect(page.getByText('No matches')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Next match' })).toBeDisabled();
