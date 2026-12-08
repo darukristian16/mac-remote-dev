@@ -27,6 +27,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/caller"
 	"github.com/darukristian16/mac-remote-dev/internal/config"
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
+	"github.com/darukristian16/mac-remote-dev/internal/local"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 	"github.com/darukristian16/mac-remote-dev/internal/server"
@@ -79,7 +80,9 @@ type Console struct {
 	Fakes  *Fakes
 	Home   string
 	Config string
-	srv    *httptest.Server
+	// HookSocket is the Console's Host-only socket, which `console hook` sends hook events to.
+	HookSocket string
+	srv        *httptest.Server
 }
 
 // Start runs the handler on an httptest server with every external program replaced by a fake.
@@ -120,18 +123,38 @@ func Start(t testing.TB, o Options) *Console {
 	}
 	hub := server.NewHub()
 	ss := sessions.New(sessions.Options{Programs: progs, Shell: o.Shell, Poll: 20 * time.Millisecond,
-		StartCheck: o.StartCheck, EndWait: time.Second, OnChange: func() { hub.Notify("sessions") }})
+		StartCheck: o.StartCheck, EndWait: time.Second, OnChange: func() { hub.Notify("sessions") },
+		ProjectOf: func(cwd string) string {
+			for d := filepath.Clean(cwd); d != filepath.Dir(d); d = filepath.Dir(d) {
+				if p, err := ps.Find(d); err == nil {
+					return p.ID
+				}
+			}
+			return cwd
+		}})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { ss.Run(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
+	// A short folder: macOS limits a socket path to 104 bytes.
+	sockDir, err := os.MkdirTemp("", "cs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "console.sock")
+	ln, err := local.Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = local.Serve(ctx, ln, local.Handler(ss)) }()
 	h := server.New(server.Config{
 		Resolver: Resolver, Allow: []string{Laptop, Phone}, Programs: progs,
 		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat, Projects: ps, Sessions: ss, Hub: hub,
 	})
 	s := httptest.NewServer(h)
 	t.Cleanup(s.Close)
-	return &Console{URL: s.URL, Fakes: fk, Home: o.Home, Config: o.Config, srv: s}
+	return &Console{URL: s.URL, Fakes: fk, Home: o.Home, Config: o.Config, HookSocket: sock, srv: s}
 }
 
 // Request sends a request as the given device.
@@ -288,6 +311,33 @@ func FakeprogBinary(t testing.TB) string {
 		t.Fatal(buildErr)
 	}
 	return fakeBin
+}
+
+var (
+	consoleOnce sync.Once
+	consoleBin  string
+	consoleErr  error
+)
+
+// ConsoleBinary builds cmd/console once per test binary and returns its path.
+func ConsoleBinary(t testing.TB) string {
+	t.Helper()
+	consoleOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "console-")
+		if err != nil {
+			consoleErr = err
+			return
+		}
+		consoleBin = filepath.Join(dir, "console")
+		out, err := exec.Command("go", "build", "-o", consoleBin, "github.com/darukristian16/mac-remote-dev/cmd/console").CombinedOutput()
+		if err != nil {
+			consoleErr = &buildError{err: err, out: string(out)}
+		}
+	})
+	if consoleErr != nil {
+		t.Fatal(consoleErr)
+	}
+	return consoleBin
 }
 
 type buildError struct {

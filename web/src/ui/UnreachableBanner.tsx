@@ -1,16 +1,9 @@
 import { useEffect, useState } from 'preact/hooks';
 import { WifiOff } from 'lucide-preact';
 import { Icon } from './Icon';
+import { ago } from './time';
 import { lastSeen, link, retry } from '../api';
 import { useStore } from '../store';
-
-function ago(ms: number): string {
-  const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 60) return `${s} s ago`;
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m} min ago`;
-  return `${Math.round(m / 60)} h ago`;
-}
 
 /** Shown on every screen while the Host is not answering. The page keeps its last data. */
 export function UnreachableBanner() {

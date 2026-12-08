@@ -4,13 +4,17 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** done (checked on the Phone 2026-12-08; runbook §11)
 
-- [ ] Verify first: a `command` hook inherits `$TMUX_PANE`; `async` hooks with a short timeout never delay Claude
-- [ ] `console hook` forwards the event plus `$TMUX_PANE` over the Host-only local endpoint, prints nothing and exits 0 always (Console off, bad input, `PermissionRequest`)
-- [ ] Event → status mapping as in the spec; fallbacks for interrupt (no `Stop`) and kill (no `SessionEnd`) using pane state and transcript age
-- [ ] Setup merges only the Console's entries, keeps a backup, a second run changes nothing, and an uninstall path removes them
-- [ ] Sessions tab (fifth tab) with status shapes and words; Ghostty sessions show but open no Terminal screen
-- [ ] API-seam tests feed recorded hook events through `console hook`; Playwright test for the board
+- [x] Verify first: a `command` hook inherits `$TMUX_PANE`; `async` hooks with a short timeout never delay Claude
+- [x] `console hook` forwards the event plus `$TMUX_PANE` over the Host-only local endpoint, prints nothing and exits 0 always (Console off, bad input, `PermissionRequest`)
+- [x] Event → status mapping as in the spec; fallbacks for interrupt (no `Stop`) and kill (no `SessionEnd`) using pane state and transcript age
+- [x] Setup merges only the Console's entries, keeps a backup, a second run changes nothing, and an uninstall path removes them
+- [x] Sessions tab (fifth tab) with status shapes and words; Ghostty sessions show but open no Terminal screen
+- [x] API-seam tests feed recorded hook events through `console hook`; Playwright test for the board
 
 Spec: `.scratch/console/SPEC.md`.
+
+**Notes (2026-12-07):** checked against claude 2.1.337 with a capture hook: `$TMUX_PANE` is inherited; an `async` hook that ran 12 s did not delay a turn (its `timeout` is not enforced, so `console hook` stops itself after 1 s); Esc and `kill -9` fire no event. The interrupt fallback reads the transcript's last entry instead of the screen (owner agreed); status is kept in memory until issue 22. Not in 21 (owner): the board's New session bottom bar.
+
+**Notes (2026-12-08):** Phone check passed. The setup rerun found that the hooks step rewrote the file every run (Claude Code reorders keys when it saves settings.json); fixed so a Console hook with the right content is left as it is.

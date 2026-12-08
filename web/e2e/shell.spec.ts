@@ -8,7 +8,7 @@ test.afterEach(async () => { await c.stop(); cleanup(c); });
 const tab = (page: Page, name: string) => page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name });
 const title = (page: Page) => page.getByRole('heading', { level: 1 });
 
-test('four tabs, a stack per tab, and Android Back', async ({ page }) => {
+test('five tabs, a stack per tab, and Android Back', async ({ page }) => {
   // Hold the first answer back to see the loading state.
   let release!: () => void;
   const held = new Promise<void>((r) => { release = r; });
@@ -19,8 +19,8 @@ test('four tabs, a stack per tab, and Android Back', async ({ page }) => {
   release();
   await expect(page.getByLabel('Loading')).toBeHidden();
 
-  // The four tabs, each opening its root screen.
-  for (const name of ['Projects', 'Services', 'Files', 'Home']) {
+  // The five tabs, each opening its root screen.
+  for (const name of ['Sessions', 'Projects', 'Services', 'Files', 'Home']) {
     await tab(page, name).click();
     await expect(title(page)).toHaveText(name);
     await expect(tab(page, name)).toHaveAttribute('aria-current', 'page');

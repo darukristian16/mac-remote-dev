@@ -37,8 +37,16 @@ type Session struct {
 	Worktree string `json:"worktree,omitempty"`
 	// Started is when the session started.
 	Started time.Time `json:"started"`
-	// Tmux is the tmux session to attach to.
-	Tmux string `json:"tmux"`
+	// Tmux is the tmux session to attach to; empty for a session the Console did not start or one that ended.
+	Tmux string `json:"tmux,omitempty"`
+	// Owned is set for a session the Console started: only those open a Terminal screen.
+	Owned bool `json:"owned"`
+	// Status, Mode (Claude's permission_mode) and Detail (what it is doing or last said) come from
+	// the hooks; Changed is when Status or Detail last changed.
+	Status  Status    `json:"status"`
+	Mode    string    `json:"mode,omitempty"`
+	Detail  string    `json:"detail,omitempty"`
+	Changed time.Time `json:"changed"`
 }
 
 // Tmux session options that tag a Console session.
@@ -78,6 +86,20 @@ type Options struct {
 	EndWait time.Duration
 	// OnChange is called (without locks held) after the list changed.
 	OnChange func()
+	// ProjectOf maps the folder a session runs in to its Project (for sessions the Console did not
+	// start). Default: the folder itself.
+	ProjectOf func(cwd string) string
+	// Now is the clock. Default time.Now.
+	Now func() time.Time
+	// Quiet is how long after its last hook event a working session's transcript is read for an
+	// interrupt. Default 3s.
+	Quiet time.Duration
+	// IdleDone is how long a working session with no tool running may be silent (no event, transcript
+	// untouched) before it counts as Done. Default 60s.
+	IdleDone time.Duration
+	// StaleEnded is how long a session the Console did not start may be silent before it counts as
+	// Ended (a killed claude sends no SessionEnd). Default 2h.
+	StaleEnded time.Duration
 }
 
 // Supervisor starts, ends and watches Claude sessions.
@@ -87,6 +109,10 @@ type Supervisor struct {
 	sessions map[string]*Session // by id
 	starting map[string]bool     // ids whose Start has not returned: Start alone judges them
 	changed  bool
+	panes    map[string]string // a running session's tmux pane id, by session id
+	tracks   map[string]*track // what the hooks said about a running session, by session id
+	others   map[string]*other // sessions the Console did not start, and ended ones, by id
+	socket   string            // the tmux server's socket path, as tmux reports it
 }
 
 // New returns a Supervisor. Call Run to watch the sessions.
@@ -106,16 +132,33 @@ func New(o Options) *Supervisor {
 	if o.EndWait <= 0 {
 		o.EndWait = 3 * time.Second
 	}
-	return &Supervisor{o: o, sessions: map[string]*Session{}, starting: map[string]bool{}}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Quiet <= 0 {
+		o.Quiet = 3 * time.Second
+	}
+	if o.IdleDone <= 0 {
+		o.IdleDone = 60 * time.Second
+	}
+	if o.StaleEnded <= 0 {
+		o.StaleEnded = 2 * time.Hour
+	}
+	return &Supervisor{o: o, sessions: map[string]*Session{}, starting: map[string]bool{},
+		panes: map[string]string{}, tracks: map[string]*track{}, others: map[string]*other{}}
 }
 
-// List returns every running session, oldest first.
+// List returns every session on the board, oldest first: the running ones the Console started, the
+// others the hooks reported, and the ended ones.
 func (s *Supervisor) List() []Session {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]Session, 0, len(s.sessions))
+	out := make([]Session, 0, len(s.sessions)+len(s.others))
 	for _, x := range s.sessions {
-		out = append(out, *x)
+		out = append(out, withTrack(*x, s.tracks[x.ID], true))
+	}
+	for _, o := range s.others {
+		out = append(out, withTrack(o.s, o.t, o.owned))
 	}
 	slices.SortFunc(out, func(a, b Session) int {
 		if c := a.Started.Compare(b.Started); c != 0 {
@@ -126,7 +169,7 @@ func (s *Supervisor) List() []Session {
 	return out
 }
 
-// Get returns one running session.
+// Get returns one running session the Console started.
 func (s *Supervisor) Get(id string) (Session, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -134,7 +177,7 @@ func (s *Supervisor) Get(id string) (Session, bool) {
 	if !ok {
 		return Session{}, false
 	}
-	return *x, true
+	return withTrack(*x, s.tracks[id], true), true
 }
 
 // Run reads the tmux sessions until ctx ends: it adopts the ones an earlier Console started and drops
@@ -142,8 +185,9 @@ func (s *Supervisor) Get(id string) (Session, bool) {
 func (s *Supervisor) Run(ctx context.Context) {
 	t := time.NewTicker(s.o.Poll)
 	defer t.Stop()
-	for {
+	for n := 0; ; n++ {
 		s.Sync(ctx)
+		s.check(ctx, n%10 == 0)
 		select {
 		case <-ctx.Done():
 			return
@@ -171,15 +215,23 @@ func (s *Supervisor) Sync(ctx context.Context) {
 			continue
 		}
 		live[f.s.ID] = true
+		if f.pane != "" {
+			s.panes[f.s.ID] = f.pane
+		}
+		if f.sock != "" {
+			s.socket = f.sock
+		}
 		if _, ok := s.sessions[f.s.ID]; !ok {
 			x := f.s
 			s.sessions[x.ID] = &x
+			delete(s.others, x.ID)
 			s.changed = true
 		}
 	}
-	for id := range s.sessions {
+	for id, x := range s.sessions {
 		if !live[id] && !s.starting[id] {
 			delete(s.sessions, id)
+			s.endOwned(*x)
 			s.changed = true
 		}
 	}
@@ -257,7 +309,7 @@ func (s *Supervisor) Start(ctx context.Context, project string, worktree bool) (
 	if dead, code := s.paneDead(ctx, x.Tmux); dead {
 		screen := s.capture(ctx, x.Tmux)
 		_, _ = s.tmux(ctx, "kill-session", "-t", "="+x.Tmux)
-		s.drop(id)
+		s.drop(id, true)
 		return Session{}, errors.New(exitReason(screen, code))
 	}
 	return x, nil
@@ -288,7 +340,7 @@ func (s *Supervisor) End(ctx context.Context, id string) error {
 			return err
 		}
 	}
-	s.drop(id)
+	s.drop(id, false)
 	return nil
 }
 
@@ -306,10 +358,19 @@ func (s *Supervisor) takeChanged() bool {
 	return c
 }
 
-func (s *Supervisor) drop(id string) {
+// drop removes a session that ended; failed is set for one that never started, which is not kept.
+func (s *Supervisor) drop(id string, failed bool) {
 	s.mu.Lock()
-	_, ok := s.sessions[id]
+	x, ok := s.sessions[id]
 	delete(s.sessions, id)
+	if ok {
+		if failed {
+			delete(s.tracks, id)
+			delete(s.panes, id)
+		} else {
+			s.endOwned(*x)
+		}
+	}
 	s.mu.Unlock()
 	if ok {
 		s.notify()
@@ -319,12 +380,14 @@ func (s *Supervisor) drop(id string) {
 type found struct {
 	s    Session
 	dead bool
+	pane string
+	sock string
 }
 
 // read lists the tmux sessions the Console started. No tmux server is no sessions.
 func (s *Supervisor) read(ctx context.Context) ([]found, bool) {
 	res, err := s.o.Programs.Run(ctx, "", hostprog.Tmux, "-u", "list-sessions", "-F",
-		"#{session_name}\t#{"+tagID+"}\t#{"+tagProject+"}\t#{"+tagWorktree+"}\t#{session_created}\t#{pane_dead}")
+		"#{session_name}\t#{"+tagID+"}\t#{"+tagProject+"}\t#{"+tagWorktree+"}\t#{session_created}\t#{pane_dead}\t#{pane_id}\t#{socket_path}")
 	if err != nil {
 		return nil, false
 	}
@@ -340,7 +403,7 @@ func (s *Supervisor) read(ctx context.Context) ([]found, bool) {
 			continue
 		}
 		f := strings.Split(line, "\t")
-		if len(f) != 6 {
+		if len(f) != 8 {
 			// Not the format asked for (a tmux without a UTF-8 locale prints tabs as "_"): reading it
 			// as "no sessions" would drop every running one, so keep what we know.
 			return nil, false
@@ -352,6 +415,8 @@ func (s *Supervisor) read(ctx context.Context) ([]found, bool) {
 		out = append(out, found{
 			s:    Session{ID: f[1], Project: f[2], Worktree: f[3], Started: time.Unix(created, 0).UTC(), Tmux: f[0]},
 			dead: f[5] == "1",
+			pane: f[6],
+			sock: f[7],
 		})
 	}
 	return out, true

@@ -5,7 +5,7 @@ import './ui/ui.css';
 import { Shell } from './ui/Shell';
 import { AppearanceSheet, renderScreen, screenKey } from './screens';
 import { AddProjectSheet } from './projects';
-import { EndSessionSheet, NewSessionSheet } from './sessions';
+import { EndSessionSheet, NewSessionSheet, sessionList, useSessions } from './sessions';
 import { current, nav, startNav, type Sheet } from './nav';
 import { connect } from './api';
 import { useStore } from './store';
@@ -13,6 +13,9 @@ import { startTheme } from './theme';
 
 function App() {
   const n = useStore(nav);
+  // The Sessions tab counts the sessions that need the owner.
+  useSessions();
+  const needs = useStore(sessionList)?.filter((x) => x.status === 'needs_you').length ?? 0;
   const s = current(n);
   const depth = n.stacks[n.tab].length;
 
@@ -36,7 +39,7 @@ function App() {
     : ls?.s === 'endSession' ? <EndSessionSheet open={!!n.sheet} id={ls.id} /> : null;
 
   return (
-    <Shell tab={n.tab} screenKey={key} dir={n.dir} sheet={sheet}>
+    <Shell tab={n.tab} screenKey={key} dir={n.dir} sheet={sheet} badges={{ sessions: needs }}>
       {renderScreen(s)}
     </Shell>
   );

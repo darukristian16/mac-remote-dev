@@ -1,5 +1,5 @@
 /**
- * The screens of this slice. Projects live in projects.tsx; the root screens of Services and Files
+ * The screens of this slice. Projects live in projects.tsx, the Sessions board in sessions.tsx; the root screens of Services and Files
  * are empty until their slices land; Home has the Host pill, which opens the Host screen (settings and licences for now).
  */
 import type { LucideIcon } from 'lucide-preact';
@@ -12,7 +12,7 @@ import { SkeletonRows } from './ui/SkeletonRows';
 import { PilotLight, StatusLabel } from './ui/StatusShape';
 import { Sheet } from './ui/Sheet';
 import { HiddenProjects, ProjectScreen, Projects } from './projects';
-import { SessionScreen } from './sessions';
+import { SessionScreen, SessionsBoard } from './sessions';
 import { getText, hostInfo, link } from './api';
 import { openSheet, push, type Screen } from './nav';
 import { useStore } from './store';
@@ -142,6 +142,7 @@ export function AppearanceSheet({ open }: { open: boolean }) {
 export function renderScreen(s: Screen) {
   switch (s.s) {
     case 'home': return <Home />;
+    case 'sessions': return <SessionsBoard />;
     case 'projects': return <Projects />;
     case 'services': return <Services />;
     case 'files': return <Files />;

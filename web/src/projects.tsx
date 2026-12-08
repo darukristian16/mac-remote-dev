@@ -15,7 +15,7 @@ import { useHostReachable } from './ui/UnreachableBanner';
 import { ApiError, get, link, post, projectsChanged } from './api';
 import { back, closeSheet, openSheet, push } from './nav';
 import { Store, useStore } from './store';
-import { NewSessionAction, ProjectSessions, useSessions } from './sessions';
+import { NewSessionAction, ProjectSessions, running, useSessions, type Session } from './sessions';
 
 export interface Project { id: string; name: string; path: string; added: boolean; git: boolean }
 export interface ProjectList { projects: Project[]; hidden: Project[] }
@@ -59,8 +59,10 @@ function reasonOf(e: unknown): string {
   return e instanceof ApiError || e instanceof Error ? e.message : String(e);
 }
 
-/** A Project: its running Claude sessions as a status, or its folder when none runs. */
-function ProjectRow({ p, n }: { p: Project; n: number }) {
+/** A Project: its running Claude sessions as a status (Needs you when one waits), or its folder when none runs. */
+function ProjectRow({ p, sessions }: { p: Project; sessions: Session[] }) {
+  const n = sessions.length;
+  const needs = sessions.some((x) => x.status === 'needs_you');
   return (
     <div class="row">
       <button type="button" class="row-main" onClick={() => push({ s: 'project', id: p.id })}>
@@ -68,7 +70,9 @@ function ProjectRow({ p, n }: { p: Project; n: number }) {
         <span class="row-text">
           <span class="row-title ellip">{p.name}</span>
           {n > 0
-            ? <span class="row-meta"><StatusLabel status="running" word={n === 1 ? '1 session' : `${n} sessions`} /></span>
+            ? <span class="row-meta">{needs
+              ? <StatusLabel status="attention" word={`Needs you · ${n === 1 ? '1 session' : `${n} sessions`}`} />
+              : <StatusLabel status="running" word={n === 1 ? '1 session' : `${n} sessions`} />}</span>
             : <span class="row-meta mono ellip">{p.path}</span>}
         </span>
         <Icon of={ChevronRight} class="row-chev" />
@@ -115,7 +119,7 @@ export function Projects() {
       ) : (
         <>
           <Section title="All projects">
-            <div class="list">{shown.map((p) => <ProjectRow key={p.id} p={p} n={sessions?.filter((x) => x.project === p.id).length ?? 0} />)}</div>
+            <div class="list">{shown.map((p) => <ProjectRow key={p.id} p={p} sessions={sessions?.filter((x) => x.project === p.id && running(x)) ?? []} />)}</div>
           </Section>
           <Section><AddButton block /></Section>
         </>
