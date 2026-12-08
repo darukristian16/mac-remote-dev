@@ -18,7 +18,7 @@ import { Terminal, type TerminalState } from './ui/Terminal';
 import { useHostReachable } from './ui/UnreachableBanner';
 import { ApiError, get, link, post, sessionsChanged } from './api';
 import { closeSheet, openSheet, push } from './nav';
-import { projectList, type Project } from './projects';
+import { loadProjects, projectList, type Project } from './projects';
 import { Store, useStore } from './store';
 
 export type SessionStatus = 'working' | 'needs_you' | 'done' | 'failed' | 'ended';
@@ -489,12 +489,26 @@ async function cellSpacing(text: string, room: number): Promise<Cells> {
     const cs = getComputedStyle(box);
     const font = `${cs.fontSize} ${cs.fontFamily}`;
     await document.fonts.load(font, 'W' + chars.join(''));
-    const width = (c: string) => {
+    // A character's advance as drawn, with a spacing after it: measured, not added up, since a
+    // device may round the glyph and the spacing (a phone draws at whole device pixels).
+    const width = (c: string, spacing = 0) => {
       const e = box.appendChild(document.createElement('span'));
+      e.style.letterSpacing = `${spacing}px`;
       e.textContent = c.repeat(10);
       const w = e.getBoundingClientRect().width / 10;
       e.remove();
       return w;
+    };
+    // The spacing that draws c in exactly `target`, or just under it: never wider, so a full row fits.
+    const fit = (c: string, target: number) => {
+      let d = target - width(c);
+      for (let i = 0; i < 3; i++) {
+        const over = width(c, d) - target;
+        if (Math.abs(over) < 0.001) break;
+        d -= over;
+      }
+      for (let i = 0; i < 20 && width(c, d) > target + 0.001; i++) d -= 0.05;
+      return d;
     };
     const ctx = new OffscreenCanvas(1, 1).getContext('2d')!;
     ctx.font = font;
@@ -503,12 +517,11 @@ async function cellSpacing(text: string, room: number): Promise<Cells> {
     const raw = ctx.measureText('W').width;
     const n = Math.max(1, Math.floor(room / raw));
     const cell = Math.floor(raw * n) / n;
-    const base = cell - width('W');
+    const base = fit('W', cell);
     for (const c of chars) {
       if (zeroWidth.test(c)) continue;
-      const w = width(c);
-      if (w < cell / 4) continue;
-      const d = (wide(c.codePointAt(0)!) ? 2 : 1) * cell - w;
+      if (width(c) < cell / 4) continue;
+      const d = fit(c, (wide(c.codePointAt(0)!) ? 2 : 1) * cell);
       if (Math.abs(d - base) > 0.01) each.set(c, d);
     }
     return { base, each };
@@ -562,6 +575,8 @@ function Line({ s, spacing }: { s: string; spacing: Map<string, number> }) {
  */
 export function ScrollbackScreen({ id }: { id: string }) {
   const list = useSessions();
+  useStore(projectList); // the Project's name once the list arrives, not its path
+  useEffect(() => { if (!projectList.value) void loadProjects(); }, []);
   const x = list?.find((s) => s.id === id);
   const p = x && projectOf(x);
   const [text, setText] = useState<string | null>(null);
