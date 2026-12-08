@@ -225,6 +225,39 @@ test('Scrollback shows the session as text, finds in it from the newest match, a
   await expect(term).toContainText('got alpha two');
 });
 
+test('Scrollback fits a full row in the terminal\'s own columns, even where they are tighter than the font', async ({ page }) => {
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  await page.getByRole('button', { name: /^app/ }).click();
+  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('dialog', { name: 'New Claude session' }).getByRole('button', { name: 'Start' }).click();
+  const term = page.locator('.term');
+  await expect(term).toContainText('Claude stand-in ready');
+
+  // On a phone xterm can fit one column more than the font's own width allows (it lets the last
+  // cell overflow by a fraction of a pixel): such a pane, one column wider than the width holds.
+  const cols = await term.evaluate((el) => {
+    const s = getComputedStyle(el);
+    const room = el.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight);
+    const ctx = new OffscreenCanvas(1, 1).getContext('2d')!;
+    ctx.font = `12px ${getComputedStyle(el.querySelector('.xterm-rows')!).fontFamily}`;
+    return Math.floor(room / ctx.measureText('W').width) + 1;
+  });
+  await page.route('**/api/sessions/*/scrollback', (r) =>
+    r.fulfill({ json: { text: `${'x'.repeat(cols)}\n${'─'.repeat(cols)}`, cols } }));
+
+  await page.getByRole('button', { name: 'Scrollback' }).click();
+  const text = page.locator('main pre.prose');
+  await expect(text).toContainText('x'.repeat(cols));
+  const rows = (el: Element) => {
+    const lh = parseFloat(getComputedStyle(el).lineHeight);
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    return Math.round(r.getBoundingClientRect().height / lh);
+  };
+  await expect.poll(() => text.evaluate(rows)).toBe(2);
+});
+
 // ---- the Sessions board, fed by Claude Code hooks ---------------------------------------------
 
 const BIN = resolve(import.meta.dirname, '../../bin/console');

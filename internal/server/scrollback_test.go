@@ -11,12 +11,22 @@ import (
 )
 
 func scrollback(t *testing.T, c *testkit.Console, device, id string) (int, string, string) {
+	code, body := scrollbackBody(t, c, device, id)
+	return code, body.Text, body.Error
+}
+
+type scrollbackView struct {
+	Text, Error string
+	Cols        int
+}
+
+func scrollbackBody(t *testing.T, c *testkit.Console, device, id string) (int, scrollbackView) {
 	t.Helper()
 	res := c.Get(t, device, "/api/sessions/"+id+"/scrollback")
-	var body struct{ Text, Error string }
+	var body scrollbackView
 	code := res.StatusCode
 	testkit.JSON(t, res, &body)
-	return code, body.Text, body.Error
+	return code, body
 }
 
 func TestScrollbackIsTheWholeHistoryAsPlainTextWithWrappedLinesJoined(t *testing.T) {
@@ -60,6 +70,16 @@ func TestScrollbackIsTheWholeHistoryAsPlainTextWithWrappedLinesJoined(t *testing
 	}
 	if strings.HasSuffix(text, "\n\n") {
 		t.Fatalf("blank lines left at the end: %q", text[len(text)-20:])
+	}
+
+	// The terminal's width in columns, which the page lays the text out in: here the size a session
+	// starts at, then what a client makes it.
+	if _, b := scrollbackBody(t, c, testkit.Phone, s.ID); b.Cols != 120 {
+		t.Fatalf("cols %d, want 120", b.Cols)
+	}
+	must(t, exec.Command(h.tmux, "resize-window", "-t", s.Tmux+":", "-x", "48", "-y", "29").Run())
+	if _, b := scrollbackBody(t, c, testkit.Phone, s.ID); b.Cols != 48 {
+		t.Fatalf("cols after resizing %d, want 48", b.Cols)
 	}
 }
 

@@ -524,17 +524,29 @@ func (s *Supervisor) paneDead(ctx context.Context, name string) (bool, int) {
 // HistoryMax caps the history History gives: past it, only the newest part is kept.
 const HistoryMax = 1 << 20
 
+// Scrollback is a Console session's pane history as text, and the pane's width in columns.
+type Scrollback struct {
+	Text string `json:"text"`
+	Cols int    `json:"cols"`
+}
+
 // History is a Console session's whole pane history and screen as plain text: wrapped lines joined
 // (so the page can wrap them at its own width), no colours, no trailing spaces or blank lines, at
-// most HistoryMax bytes. false if the Console runs no such session.
-func (s *Supervisor) History(ctx context.Context, id string) (string, bool, error) {
+// most HistoryMax bytes; with the pane's width, so the page can make a full row fit as it did in
+// the terminal. false if the Console runs no such session.
+func (s *Supervisor) History(ctx context.Context, id string) (Scrollback, bool, error) {
 	x, ok := s.Get(id)
 	if !ok {
-		return "", false, nil
+		return Scrollback{}, false, nil
 	}
+	w, err := s.tmux(ctx, "display-message", "-p", "-t", x.Tmux+":", "#{pane_width}")
+	if err != nil {
+		return Scrollback{}, true, err
+	}
+	cols, _ := strconv.Atoi(strings.TrimSpace(w))
 	out, err := s.tmux(ctx, "capture-pane", "-p", "-J", "-S", "-", "-E", "-", "-t", x.Tmux+":")
 	if err != nil {
-		return "", true, err
+		return Scrollback{}, true, err
 	}
 	ls := strings.Split(clean(out), "\n")
 	for i, l := range ls {
@@ -547,7 +559,7 @@ func (s *Supervisor) History(ctx context.Context, id string) (string, bool, erro
 			text = text[i+1:] // from a whole line, which also starts it on a whole character
 		}
 	}
-	return text, true, nil
+	return Scrollback{Text: text, Cols: cols}, true, nil
 }
 
 // capture returns the session's screen and recent history, without colours.

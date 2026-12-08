@@ -437,19 +437,20 @@ func (s *srv) resumeSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, SessionList{Sessions: s.cfg.Sessions.List(), Session: &x})
 }
 
-// sessionScrollback gives a running Console session's history as plain text ({"text": …}).
+// sessionScrollback gives a running Console session's history as plain text and its width
+// ({"text": …, "cols": N}).
 func (s *srv) sessionScrollback(w http.ResponseWriter, r *http.Request) {
 	if !s.sessionsReady(w) {
 		return
 	}
-	text, ok, err := s.cfg.Sessions.History(r.Context(), r.PathValue("id"))
+	sb, ok, err := s.cfg.Sessions.History(r.Context(), r.PathValue("id"))
 	switch {
 	case !ok:
 		writeErr(w, http.StatusNotFound, "This Claude session has ended.")
 	case err != nil:
 		writeErr(w, http.StatusInternalServerError, "This session's history could not be read: "+err.Error())
 	default:
-		writeJSON(w, http.StatusOK, map[string]string{"text": text})
+		writeJSON(w, http.StatusOK, sb)
 	}
 }
 

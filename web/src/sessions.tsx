@@ -477,7 +477,7 @@ const zeroWidth = /[\p{Mn}\p{Me}\p{Cf}]/u;
 
 type Cells = { base: number; each: Map<string, number> };
 
-async function cellSpacing(text: string, room: number): Promise<Cells> {
+async function cellSpacing(text: string, room: number, cols: number): Promise<Cells> {
   const each = new Map<string, number>();
   const chars = [...new Set(text.match(/[^\x00-\x7e]/gu) ?? [])];
   const box = document.createElement('pre');
@@ -513,10 +513,12 @@ async function cellSpacing(text: string, room: number): Promise<Cells> {
     const ctx = new OffscreenCanvas(1, 1).getContext('2d')!;
     ctx.font = font;
     // xterm rounds a row of n cells to a whole pixel (DomRenderer); rounding down here keeps a full
-    // row no wider than the terminal's, n being the columns that fit the same room.
+    // row no wider than the terminal's. n is the pane's own columns: on a phone xterm can fit one
+    // more than the font's width allows (its last cell overflowing by a fraction of a pixel), so a
+    // full row of them gets the room's share, or it would wrap here.
     const raw = ctx.measureText('W').width;
-    const n = Math.max(1, Math.floor(room / raw));
-    const cell = Math.floor(raw * n) / n;
+    const n = cols > 0 ? cols : Math.max(1, Math.floor(room / raw));
+    const cell = Math.min(Math.floor(raw * n) / n, Math.floor((room / n) * 1000) / 1000);
     const base = fit('W', cell);
     for (const c of chars) {
       if (zeroWidth.test(c)) continue;
@@ -580,6 +582,7 @@ export function ScrollbackScreen({ id }: { id: string }) {
   const x = list?.find((s) => s.id === id);
   const p = x && projectOf(x);
   const [text, setText] = useState<string | null>(null);
+  const cols = useRef(0);
   const [err, setErr] = useState('');
   const [q, setQ] = useState('');
   const [at, setAt] = useState(0);
@@ -590,14 +593,15 @@ export function ScrollbackScreen({ id }: { id: string }) {
   const moved = useRef(false); // the person has scrolled or searched: the page no longer follows the end
 
   useEffect(() => {
-    get<{ text: string }>(`/api/sessions/${encodeURIComponent(id)}/scrollback`).then(
-      (r) => setText(r.text), (e: Error) => setErr(e.message));
+    get<{ text: string; cols: number }>(`/api/sessions/${encodeURIComponent(id)}/scrollback`).then(
+      (r) => { cols.current = r.cols; setText(r.text); }, (e: Error) => setErr(e.message));
   }, [id]);
   useEffect(() => {
     const el = box.current;
     if (text === null || !el) return;
     const cs = getComputedStyle(el);
-    cellSpacing(text, el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)).then(setCells, () => {});
+    const room = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    cellSpacing(text, room, cols.current).then(setCells, () => {});
   }, [text]);
   // Opens at the newest line: the page's own bottom, which the tab bar's room is part of. Evening the
   // cells can rewrap the rows a moment later: it stays there unless the person has moved since.
@@ -624,6 +628,7 @@ export function ScrollbackScreen({ id }: { id: string }) {
     return out;
   }, [text, spacing]);
   const found = useMemo(() => (text === null ? [] : matches(text, q)), [text, q]);
+
   useEffect(() => setAt(found.length - 1), [q, text]);
   useEffect(() => current.current?.scrollIntoView({ block: 'center' }), [q, at, text, spacing]);
   const step = (d: number) => setAt((i) => (i + d + found.length) % found.length);
