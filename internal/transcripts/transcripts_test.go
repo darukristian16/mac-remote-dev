@@ -124,6 +124,15 @@ func TestListsAProjectsPastSessionsNewestFirst(t *testing.T) {
 		t.Fatalf("cwd %q", got[1].Cwd)
 	}
 
+	// Newest by when it started, as the row shows: one started first but written to last stays below.
+	p1 := filepath.Join(f.root, Folder(app), id1+".jsonl")
+	if err := os.Chtimes(p1, t0.Add(5*time.Hour), t0.Add(5*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.List(app, in); len(got) != 2 || got[0].ID != id2 || got[1].ID != id1 {
+		t.Fatalf("order after a later write to the older one: %+v", got)
+	}
+
 	// Find gives one by id, only within its Project.
 	if p, ok := r.Find(app, id2, in); !ok || p.Cwd != filepath.Join(app, ".claude/worktrees/console-22222222") {
 		t.Fatalf("find: %+v %v", p, ok)

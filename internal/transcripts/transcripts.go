@@ -94,9 +94,16 @@ func (r *Reader) List(project string, belongs Belongs) ([]Past, error) {
 			out = append(out, p)
 		}
 	}
+	// Newest first by when each started, the time its row shows; a later write does not move it.
+	started := func(p Past) time.Time {
+		if p.Started.IsZero() {
+			return p.Changed
+		}
+		return p.Started
+	}
 	sort.Slice(out, func(i, j int) bool {
-		if !out[i].Changed.Equal(out[j].Changed) {
-			return out[i].Changed.After(out[j].Changed)
+		if a, b := started(out[i]), started(out[j]); !a.Equal(b) {
+			return a.After(b)
 		}
 		return out[i].ID < out[j].ID
 	})
