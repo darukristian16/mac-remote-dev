@@ -450,6 +450,33 @@ test('a Project lists its past sessions, newest first, and Resume opens one', as
   await expect(section.getByRole('button', { name: 'Show all (11)' })).toBeVisible();
 });
 
+test('a session that ended while open can be resumed from the screen that says so', async ({ page }) => {
+  const app = realpathSync(join(c.home, 'dev/projects/app'));
+  const id = 'abcdef02-0000-4000-8000-000000000000';
+  past(app, id, 'hello', new Date());
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  await page.getByRole('button', { name: /^app/ }).click();
+  await page.locator('main .row', { hasText: 'hello' }).getByRole('button', { name: 'Resume hello' }).click();
+  await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+  await page.getByRole('textbox', { name: 'Claude session in app' }).pressSequentially('/exit');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'This session has ended' })).toBeVisible();
+
+  // Its transcript gone: Resume says why, under the button, and the screen stays.
+  const resume = page.getByRole('button', { name: 'Resume this session' });
+  rmSync(join(c.home, '.claude/projects'), { recursive: true });
+  await resume.click();
+  await expect(page.locator('.empty').getByRole('alert')).toContainText('No transcript of this session is left');
+  await expect(page.getByRole('heading', { name: 'This session has ended' })).toBeVisible();
+
+  // The transcript back: Resume opens the same conversation on its Terminal screen.
+  past(app, id, 'hello', new Date());
+  await resume.click();
+  await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+  await expect(page.getByRole('heading', { name: 'This session has ended' })).toHaveCount(0);
+});
+
 test('an Ended session on the board has Resume; one that cannot resume says why', async ({ page }) => {
   const app = realpathSync(join(c.home, 'dev/projects/app'));
   const id = 'abcdef01-0000-4000-8000-000000000000';
