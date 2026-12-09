@@ -14,3 +14,5 @@
 Spec: `.scratch/console/SPEC.md`.
 
 **Notes (2026-12-08):** checked against claude 2.1.339 in a scratch repo: `--resume <id>` keeps the id and appends to the same transcript; from another folder it finds the conversation but runs there (so the Console resumes in the transcript's `cwd`); an unknown id exits 1 at once with "No conversation found with session ID: …". The board is kept in `sessions.json` next to the config; sessions heard of before `kern.boottime` are Ended. Owner chose: newest 10 past sessions with Show all (N); dates "Today, 09:37" / "7 Dec, 21:10".
+
+**Notes (2026-12-09):** the "This session has ended" screen also has Resume (PR #14), the same action as the board's; Phone-checked. A session ended before its first message has no transcript, so its Resume says so.
