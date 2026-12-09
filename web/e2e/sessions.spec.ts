@@ -188,6 +188,64 @@ test('on the phone, a file sent from the composer lands on the Host and its path
   expect((await composer.boundingBox())!.width).toBeGreaterThanOrEqual(120);
 });
 
+test('a new session and a resume ask for the size this device last saw its terminal at', async ({ page }) => {
+  const app = realpathSync(join(c.home, 'dev/projects/app'));
+  const id = 'abcdef03-0000-4000-8000-000000000000';
+  past(app, id, 'hello', new Date());
+  const startBody = () => page.waitForRequest((r) => r.url().endsWith('/api/sessions') && r.method() === 'POST').then((r) => r.postDataJSON());
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  await page.getByRole('button', { name: /^app/ }).click();
+
+  // Nothing seen yet on this device: no size is sent, and the Console starts at its own.
+  await page.getByRole('button', { name: 'New session' }).click();
+  let sent = startBody();
+  await page.getByRole('dialog', { name: 'New Claude session' }).getByRole('button', { name: 'Start' }).click();
+  expect(await sent).toEqual({ path: expect.any(String), worktree: false });
+  await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+
+  // The terminal's size, as the page fitted it, is kept for the next start.
+  const kept = () => page.evaluate(() => {
+    const raw = localStorage.getItem('console.term-size');
+    return raw && JSON.parse(raw);
+  });
+  const seen = await kept();
+  expect(seen.cols).toBeGreaterThan(20);
+  expect(seen.rows).toBeGreaterThan(5);
+
+  // The short terminal above an open keyboard is not kept.
+  const rowsShown = () => page.locator('.term .xterm-rows > div').count();
+  const full = await rowsShown();
+  await page.getByRole('textbox', { name: 'Message Claude' }).focus();
+  const vp = page.viewportSize()!;
+  await page.setViewportSize({ width: vp.width, height: Math.round(vp.height / 2) });
+  await expect(page.locator('body.kb-open')).toHaveCount(1);
+  await expect.poll(rowsShown).toBeLessThan(full);
+  await page.waitForTimeout(300);
+  expect(await kept()).toEqual(seen);
+  await page.getByRole('textbox', { name: 'Message Claude' }).blur();
+  await page.setViewportSize(vp);
+  await expect(page.locator('body.kb-open')).toHaveCount(0);
+  await expect.poll(rowsShown).toBe(full);
+  await expect.poll(kept).toEqual(seen);
+  await page.getByRole('textbox', { name: 'Claude session in app' }).pressSequentially('/exit');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'This session has ended' })).toBeVisible();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+
+  await page.getByRole('button', { name: 'New session' }).click();
+  sent = startBody();
+  await page.getByRole('dialog', { name: 'New Claude session' }).getByRole('button', { name: 'Start' }).click();
+  expect(await sent).toEqual({ path: expect.any(String), worktree: false, cols: seen.cols, rows: seen.rows });
+  await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+
+  // Resume asks for it too.
+  const resumed = page.waitForRequest((r) => r.url().endsWith('/api/sessions/resume')).then((r) => r.postDataJSON());
+  await page.locator('main .row', { hasText: 'hello' }).getByRole('button', { name: 'Resume hello' }).click();
+  expect(await resumed).toEqual({ path: expect.any(String), id, cols: seen.cols, rows: seen.rows });
+});
+
 test('Scrollback shows the session as text, finds in it from the newest match, and Back returns', async ({ page }) => {
   // xterm sizes its cells by canvas metrics and spaces the page's text to them; on a phone the two
   // differ (the page draws Plex Mono about 1.5% wider). Narrow the canvas's by 3% to be such a phone.

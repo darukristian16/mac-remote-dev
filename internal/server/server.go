@@ -329,6 +329,9 @@ func (s *srv) startSession(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Path     string `json:"path"`
 		Worktree bool   `json:"worktree"`
+		// The size of the terminal that will show the session; none or an impossible one: 120×40.
+		Cols int `json:"cols"`
+		Rows int `json:"rows"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "The request is not valid JSON: "+err.Error())
@@ -343,7 +346,7 @@ func (s *srv) startSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, p.Path+" is not a git repo, so a session cannot start in a new worktree.")
 		return
 	}
-	x, err := s.cfg.Sessions.Start(r.Context(), p.ID, body.Worktree)
+	x, err := s.cfg.Sessions.Start(r.Context(), p.ID, body.Worktree, sessions.Size{Cols: body.Cols, Rows: body.Rows})
 	if err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "The Claude session could not start. "+err.Error())
 		return
@@ -418,6 +421,8 @@ func (s *srv) resumeSession(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Path string `json:"path"`
 		ID   string `json:"id"`
+		Cols int    `json:"cols"`
+		Rows int    `json:"rows"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "The request is not valid JSON: "+err.Error())
@@ -437,7 +442,7 @@ func (s *srv) resumeSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "No transcript of this session is left in "+p.Path+", so it cannot be resumed.")
 		return
 	}
-	x, err := s.cfg.Sessions.Resume(r.Context(), p.ID, past.ID, past.Cwd, past.Worktree)
+	x, err := s.cfg.Sessions.Resume(r.Context(), p.ID, past.ID, past.Cwd, past.Worktree, sessions.Size{Cols: body.Cols, Rows: body.Rows})
 	if errors.Is(err, sessions.ErrRunning) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return

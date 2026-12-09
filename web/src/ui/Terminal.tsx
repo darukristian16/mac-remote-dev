@@ -19,6 +19,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { theme } from '../theme';
 import { useStore } from '../store';
+import { saveTermSize } from '../termsize';
 
 export type TerminalState = 'connecting' | 'open' | 'ended' | 'retrying';
 
@@ -105,7 +106,10 @@ export function Terminal({ id, label, readOnly, onState }: {
     let gone = false;
 
     const sendSize = () => {
-      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ cols: x.cols, rows: x.rows }));
+      if (ws?.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({ cols: x.cols, rows: x.rows }));
+      // Kept for the next session this device starts, but not the short terminal of an open keyboard.
+      if (!document.body.classList.contains('kb-open')) saveTermSize(x.cols, x.rows);
     };
     const attach = () => {
       onState('connecting');
