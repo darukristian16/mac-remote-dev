@@ -53,6 +53,7 @@ func newRealHost(t *testing.T, behaviour string) realHost {
 	body := `printf '%s\n' "$@" > ` + h.rec + `/args
 env > ` + h.rec + `/env
 pwd > ` + h.rec + `/pwd
+eval "last=\${$#}"; [ -d "$last" ] && echo yes > ` + h.rec + `/lastdir
 `
 	if behaviour == "wait" {
 		body += `echo "Claude stand-in ready"
@@ -163,8 +164,11 @@ func TestStartSessionRunsClaudeInTheProjectWithTheConsolesID(t *testing.T) {
 	if !uuidRe.MatchString(s.ID) || s.Tmux != "cs-"+s.ID[:8] || s.Project != app || s.Worktree != "" {
 		t.Fatalf("session %+v", s)
 	}
-	if args := strings.Fields(h.read(t, "args")); strings.Join(args, " ") != "--session-id "+s.ID {
+	if args := strings.Fields(h.read(t, "args")); strings.Join(args, " ") != "--session-id "+s.ID+" --add-dir "+filepath.Join(c.Uploads, s.ID[:8]) {
 		t.Fatalf("claude args %q", args)
+	}
+	if h.read(t, "lastdir") != "yes\n" {
+		t.Fatal("the uploads folder was not there when claude started")
 	}
 	if pwd := strings.TrimSpace(h.read(t, "pwd")); canon(t, pwd) != app {
 		t.Fatalf("claude ran in %s", pwd)
@@ -221,7 +225,7 @@ func TestWorktreeSessionNeedsAGitRepo(t *testing.T) {
 	if code != 200 || s.Worktree != "console-"+s.ID[:8] {
 		t.Fatalf("worktree start: %d %q %+v", code, msg, s)
 	}
-	if args := strings.Join(strings.Fields(h.read(t, "args")), " "); args != "--session-id "+s.ID+" --worktree "+s.Worktree {
+	if args := strings.Join(strings.Fields(h.read(t, "args")), " "); args != "--session-id "+s.ID+" --worktree "+s.Worktree+" --add-dir "+filepath.Join(c.Uploads, s.ID[:8]) {
 		t.Fatalf("claude args %q", args)
 	}
 }

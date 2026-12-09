@@ -75,6 +75,8 @@ type Options struct {
 	Programs hostprog.Programs
 	// StartCheck is how long a new Claude session must stay up to count as started; default 300ms.
 	StartCheck time.Duration
+	// Uploads is the folder uploads land in; default: a new temporary folder.
+	Uploads string
 }
 
 // Console is a running in-process Console.
@@ -85,7 +87,9 @@ type Console struct {
 	Config string
 	// HookSocket is the Console's Host-only socket, which `console hook` sends hook events to.
 	HookSocket string
-	srv        *httptest.Server
+	// Uploads is the folder files sent to sessions land in.
+	Uploads string
+	srv     *httptest.Server
 }
 
 // Start runs the handler on an httptest server with every external program replaced by a fake.
@@ -120,6 +124,9 @@ func Start(t testing.TB, o Options) *Console {
 	if o.StartCheck == 0 {
 		o.StartCheck = 300 * time.Millisecond
 	}
+	if o.Uploads == "" {
+		o.Uploads = t.TempDir()
+	}
 	progs := fk.Programs()
 	for k, v := range o.Programs {
 		progs[k] = v
@@ -128,7 +135,7 @@ func Start(t testing.TB, o Options) *Console {
 	ss := sessions.New(sessions.Options{Programs: progs, Shell: o.Shell, Poll: 20 * time.Millisecond,
 		Board: filepath.Join(filepath.Dir(o.Config), "sessions.json"), Boot: o.Boot,
 		StartCheck: o.StartCheck, EndWait: time.Second, OnChange: func() { hub.Notify("sessions") },
-		ProjectOf: ps.Of})
+		ProjectOf: ps.Of, Uploads: o.Uploads})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { ss.Run(ctx); close(done) }()
@@ -152,7 +159,7 @@ func Start(t testing.TB, o Options) *Console {
 	})
 	s := httptest.NewServer(h)
 	t.Cleanup(s.Close)
-	return &Console{URL: s.URL, Fakes: fk, Home: o.Home, Config: o.Config, HookSocket: sock, srv: s}
+	return &Console{URL: s.URL, Fakes: fk, Home: o.Home, Config: o.Config, HookSocket: sock, Uploads: o.Uploads, srv: s}
 }
 
 // Request sends a request as the given device.

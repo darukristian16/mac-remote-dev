@@ -49,6 +49,8 @@ func main() {
 			os.Exit(runHook(os.Args[2:]))
 		case "hooks":
 			os.Exit(runHooks(os.Args[2:]))
+		case "trust-uploads":
+			os.Exit(runTrustUploads(os.Args[2:]))
 		}
 	}
 	var (
@@ -61,6 +63,7 @@ func main() {
 		heartbeat = flag.Duration("heartbeat", 15*time.Second, "interval of the live stream's ping")
 		confPath  = flag.String("config", "", "the central Console config file (default: config.json next to --state-dir; required with --dev-listen)")
 		homeDir   = flag.String("home", "", "the owner's home folder, ~ (default: the current user's; tests only)")
+		uploads   = flag.String("uploads", "", "the folder files sent from the page land in, one folder per session (default: ~/Library/Caches/Console/uploads, so macOS may clear it)")
 		hookSock  = flag.String("hook-socket", "", "the Host-only socket `console hook` sends Claude Code's hook events to (default: console.sock next to the config file)")
 	)
 	flag.Parse()
@@ -111,8 +114,11 @@ func main() {
 	// Claude sessions run in tmux sessions that outlive the Console; a restarted Console takes over
 	// the ones still running (ADR 0006).
 	cfg.Hub = server.NewHub()
+	if *uploads == "" {
+		*uploads = defaultUploads(cfg.Projects.Home())
+	}
 	cfg.Sessions = sessions.New(sessions.Options{Programs: progs, OnChange: func() { cfg.Hub.Notify("sessions") },
-		ProjectOf: cfg.Projects.Of, Board: filepath.Join(filepath.Dir(confFile), "sessions.json")})
+		ProjectOf: cfg.Projects.Of, Board: filepath.Join(filepath.Dir(confFile), "sessions.json"), Uploads: *uploads})
 	go cfg.Sessions.Run(ctx)
 	cfg.Transcripts = transcripts.New(filepath.Join(cfg.Projects.Home(), ".claude", "projects"))
 
@@ -206,6 +212,64 @@ func runHook(args []string) int {
 		*sock = defaultHookSocket()
 	}
 	_ = local.Send(*sock, os.Getenv("TMUX_PANE"), os.Getenv("TMUX"), os.Stdin, time.Second)
+	return 0
+}
+
+// defaultUploads is where files sent from the page land, one folder per session: in Caches, so
+// macOS may clear it, and with no space in its path, so Claude's --add-dir takes it as it is.
+func defaultUploads(home string) string {
+	return filepath.Join(home, "Library", "Caches", "Console", "uploads")
+}
+
+// runTrustUploads is `console trust-uploads [--check] [--claude-state <file>] [--dir <folder>]`, used
+// by the setup script: it marks the uploads folder trusted in Claude Code's state file, so a session
+// started with --add-dir on its own uploads folder is not asked to trust it. --check only says
+// whether it is (exit 0) or not (exit 1).
+func runTrustUploads(args []string) int {
+	fs := flag.NewFlagSet("trust-uploads", flag.ContinueOnError)
+	check := fs.Bool("check", false, "only say whether the folder is trusted: exit 0 if it is, 1 if not")
+	state := fs.String("claude-state", "", "Claude Code's state file (default: ~/.claude.json)")
+	dir := fs.String("dir", "", "the uploads folder (default: ~/Library/Caches/Console/uploads)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if *state == "" {
+		*state = filepath.Join(home, ".claude.json")
+	}
+	if *dir == "" {
+		*dir = defaultUploads(home)
+	}
+	if *check {
+		ok, err := hooksetup.Trusted(*state, *dir)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if ok {
+			fmt.Printf("%s: trusted\n", *dir)
+			return 0
+		}
+		fmt.Printf("%s: not trusted\n", *dir)
+		return 1
+	}
+	res, err := hooksetup.Trust(*state, *dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	switch {
+	case !res.Changed:
+		fmt.Printf("%s: already trusted\n", *dir)
+	case res.Backup != "":
+		fmt.Printf("%s: trusted (backup of %s: %s)\n", *dir, *state, res.Backup)
+	default:
+		fmt.Printf("%s: trusted (%s written)\n", *dir, *state)
+	}
 	return 0
 }
 

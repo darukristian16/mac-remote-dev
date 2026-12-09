@@ -100,7 +100,7 @@ func TestPastSessionsAndResumeInTheFolderTheSessionRanIn(t *testing.T) {
 	if s.ID != pastB || s.Tmux != "cs-bbbbbbbb" || s.Project != app || s.Worktree != "console-bbbbbbbb" {
 		t.Fatalf("session %+v", s)
 	}
-	if args := strings.Join(strings.Fields(h.read(t, "args")), " "); args != "--resume "+pastB {
+	if args := strings.Join(strings.Fields(h.read(t, "args")), " "); args != "--resume "+pastB+" --add-dir "+filepath.Join(c.Uploads, "bbbbbbbb") {
 		t.Fatalf("claude args %q", args)
 	}
 	if pwd := strings.TrimSpace(h.read(t, "pwd")); canon(t, pwd) != wt {

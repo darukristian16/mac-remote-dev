@@ -1,7 +1,8 @@
 #!/bin/bash
 # Prepare the Host, or rebuild it: tmux and mosh, Remote Login, Screen Sharing, the default tmux
 # session, the Console built, installed and started by its launchd agent at login, and the Console's
-# Claude Code hooks merged into ~/.claude/settings.json (asked once, with a backup).
+# Claude Code hooks merged into ~/.claude/settings.json and the uploads folder marked trusted in
+# ~/.claude.json (each asked once, with a backup).
 #
 # Re-runnable: every step checks first and changes only what is missing. A second run changes
 # nothing and says so. sudo is asked for only when Remote Login or Screen Sharing must be turned on.
@@ -259,6 +260,42 @@ elif [ -t 0 ]; then
 	esac
 else
 	warn "hooks not installed (no terminal to ask in); run this script from a terminal"
+fi
+
+step "Uploads folder (files sent from the Phone to a session)"
+# Each Console session starts with --add-dir on its own folder under UPLOADS. Claude asks to trust a
+# folder it has not worked in, in every new session, unless a folder above it is trusted: marking
+# UPLOADS trusted, once, in Claude's own state file stops the prompt. Undo: remove its entry from
+# "projects" in ~/.claude.json.
+UPLOADS="$HOME/Library/Caches/Console/uploads"
+CLAUDE_STATE="$HOME/.claude.json"
+if [ -d "$UPLOADS" ]; then
+	ok "uploads folder present ($UPLOADS)"
+else
+	mkdir -p "$UPLOADS" && chmod 0700 "$UPLOADS"
+	changed "uploads folder made ($UPLOADS)"
+fi
+trust_uploads() {
+	out=$("$BIN" trust-uploads --claude-state "$CLAUDE_STATE" --dir "$UPLOADS") || fail "could not mark $UPLOADS trusted in $CLAUDE_STATE"
+	# A Claude session running now may write its own copy of the file over this one: read it back.
+	sleep 2
+	if "$BIN" trust-uploads --check --claude-state "$CLAUDE_STATE" --dir "$UPLOADS" >/dev/null; then
+		changed "${out#"$UPLOADS: "}"
+	else
+		warn "a running Claude wrote $CLAUDE_STATE over the change; run this script again"
+	fi
+}
+if "$BIN" trust-uploads --check --claude-state "$CLAUDE_STATE" --dir "$UPLOADS" >/dev/null 2>&1; then
+	ok "uploads folder trusted by Claude"
+elif [ -t 0 ]; then
+	printf '  Mark %s as trusted in %s, so Claude does not ask in every new session? A backup is made first. [y/N] ' "$UPLOADS" "$CLAUDE_STATE"
+	read -r answer
+	case "$answer" in
+	[yY]*) trust_uploads ;;
+	*) warn "uploads folder not trusted: each new session asks to trust its folder (run this script again)" ;;
+	esac
+else
+	warn "uploads folder not trusted (no terminal to ask in); run this script from a terminal"
 fi
 
 printf '\n'

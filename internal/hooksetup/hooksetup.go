@@ -120,6 +120,12 @@ func edit(path, command string, install bool) (Result, error) {
 	if !exists && !install {
 		return Result{}, nil
 	}
+	return save(path, orig, next, exists)
+}
+
+// save writes next over the file at path: first a backup of orig next to it if it existed, then
+// next through a temporary file, so the file is never half written. The file keeps its mode.
+func save(path string, orig, next []byte, exists bool) (Result, error) {
 	res := Result{Changed: true}
 	mode := os.FileMode(0o600)
 	if exists {

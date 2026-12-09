@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -105,6 +106,9 @@ type Options struct {
 	// Boot is when the Host last started; sessions last heard of before it are Ended. Default: macOS
 	// kern.boottime.
 	Boot func() time.Time
+	// Uploads is the folder files sent from the page land in, one folder per session (UploadDir);
+	// each session starts with --add-dir on its own, so Claude reads them without asking. Empty: none.
+	Uploads string
 }
 
 // Supervisor starts, ends and watches Claude sessions.
@@ -315,6 +319,14 @@ func (s *Supervisor) Running(id string) bool {
 	return false
 }
 
+// UploadDir is the folder a session's uploads land in, or "" when uploads are not set up.
+func (s *Supervisor) UploadDir(id string) string {
+	if s.o.Uploads == "" || len(id) < 8 {
+		return ""
+	}
+	return filepath.Join(s.o.Uploads, id[:8])
+}
+
 // start runs claude with args in a new tmux session for x in dir. It returns once the session has
 // stayed up for StartCheck, or the reason it ended sooner.
 func (s *Supervisor) start(ctx context.Context, x Session, dir, args string) (Session, error) {
@@ -336,6 +348,13 @@ func (s *Supervisor) start(ctx context.Context, x Session, dir, args string) (Se
 		delete(s.starting, id)
 		s.mu.Unlock()
 	}()
+	if up := s.UploadDir(id); up != "" {
+		if err := os.MkdirAll(up, 0o700); err != nil {
+			return Session{}, fmt.Errorf("the uploads folder: %w", err)
+		}
+		// Last: --add-dir takes every value after it.
+		args += " --add-dir " + shellQuote(up)
+	}
 	if s.exists(ctx, x.Tmux) {
 		// A tmux session of that name is still there (Sync closes one whose Claude ended within a poll).
 		return Session{}, ErrRunning
