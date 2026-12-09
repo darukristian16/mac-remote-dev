@@ -77,6 +77,9 @@ type Options struct {
 	StartCheck time.Duration
 	// Uploads is the folder uploads land in; default: a new temporary folder.
 	Uploads string
+	// Poll is how often the Console reads the Host's tmux sessions; default 20ms. A long one shows
+	// what the Console knows without a poll's help.
+	Poll time.Duration
 }
 
 // Console is a running in-process Console.
@@ -127,12 +130,15 @@ func Start(t testing.TB, o Options) *Console {
 	if o.Uploads == "" {
 		o.Uploads = t.TempDir()
 	}
+	if o.Poll == 0 {
+		o.Poll = 20 * time.Millisecond
+	}
 	progs := fk.Programs()
 	for k, v := range o.Programs {
 		progs[k] = v
 	}
 	hub := server.NewHub()
-	ss := sessions.New(sessions.Options{Programs: progs, Shell: o.Shell, Poll: 20 * time.Millisecond,
+	ss := sessions.New(sessions.Options{Programs: progs, Shell: o.Shell, Poll: o.Poll,
 		Board: filepath.Join(filepath.Dir(o.Config), "sessions.json"), Boot: o.Boot,
 		StartCheck: o.StartCheck, EndWait: time.Second, OnChange: func() { hub.Notify("sessions") },
 		ProjectOf: ps.Of, Uploads: o.Uploads})

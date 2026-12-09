@@ -246,6 +246,27 @@ test('a new session and a resume ask for the size this device last saw its termi
   expect(await resumed).toEqual({ path: expect.any(String), id, cols: seen.cols, rows: seen.rows });
 });
 
+// Preact runs a component's effects after the next frame; on a busy page that is late, and a choice
+// made in the sheet meanwhile must not be reset by the sheet opening.
+test('a choice made in the New session sheet is kept, however late its first frame is', async ({ page }) => {
+  await page.addInitScript(() => {
+    const raf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (cb) => raf(() => { setTimeout(() => cb(performance.now()), 1500); return 0; }) as unknown as number;
+  });
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  await page.getByRole('button', { name: /^app/ }).click();
+  await page.getByRole('button', { name: 'New session' }).click();
+  const sheet = page.getByRole('dialog', { name: 'New Claude session' });
+  // At once, without waiting for the sheet's rise to settle: before the late frame.
+  await sheet.getByRole('button', { name: 'A new worktree' }).dispatchEvent('click');
+  await page.waitForTimeout(2200); // past the late frame and the effects it runs
+  await expect(sheet.getByRole('button', { name: 'A new worktree' })).toHaveAttribute('aria-pressed', 'true');
+  const sent = page.waitForRequest((r) => r.url().endsWith('/api/sessions') && r.method() === 'POST').then((r) => r.postDataJSON());
+  await sheet.getByRole('button', { name: 'Start' }).click();
+  expect((await sent).worktree).toBe(true);
+});
+
 test('Scrollback shows the session as text, finds in it from the newest match, and Back returns', async ({ page }) => {
   // xterm sizes its cells by canvas metrics and spaces the page's text to them; on a phone the two
   // differ (the page draws Plex Mono about 1.5% wider). Narrow the canvas's by 3% to be such a phone.

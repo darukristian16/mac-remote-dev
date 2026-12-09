@@ -106,6 +106,12 @@ func startConsole(t *testing.T, h realHost, home string) *testkit.Console {
 	return testkit.Start(t, testkit.Options{Home: home, Shell: "/bin/sh", Programs: h.programs()})
 }
 
+// startConsolePolling is startConsole with the Host's tmux sessions read only every poll.
+func startConsolePolling(t *testing.T, h realHost, home string, poll time.Duration) *testkit.Console {
+	t.Helper()
+	return testkit.Start(t, testkit.Options{Home: home, Shell: "/bin/sh", Programs: h.programs(), Poll: poll})
+}
+
 func sessionList(t *testing.T, c *testkit.Console) []sessionView {
 	t.Helper()
 	var l struct{ Sessions []sessionView }

@@ -10,7 +10,7 @@ import { AppBar } from './ui/AppBar';
 import { Icon } from './ui/Icon';
 import { Empty, Page, Section } from './ui/Page';
 import { FieldError, SearchField } from './ui/Field';
-import { Sheet } from './ui/Sheet';
+import { Sheet, useResetOnReopen } from './ui/Sheet';
 import { SkeletonRows } from './ui/SkeletonRows';
 import { StatusLabel, type Status } from './ui/StatusShape';
 import { ago, clock, when } from './ui/time';
@@ -324,7 +324,7 @@ export function NewSessionSheet({ open, path }: { open: boolean; path: string })
   const [worktree, setWorktree] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  useEffect(() => { if (open) { setWorktree(false); setErr(''); setBusy(false); } }, [open]);
+  useResetOnReopen(open, () => { setWorktree(false); setErr(''); setBusy(false); });
 
   const onSubmit = async (e: Event) => {
     e.preventDefault();
@@ -374,7 +374,7 @@ export function EndSessionSheet({ open, id }: { open: boolean; id: string }) {
   const x = useStore(sessionList)?.find((s) => s.id === id);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  useEffect(() => { if (open) { setErr(''); setBusy(false); } }, [open]);
+  useResetOnReopen(open, () => { setErr(''); setBusy(false); });
 
   const onEnd = async () => {
     setBusy(true); setErr('');

@@ -5,6 +5,19 @@ import { Icon } from './Icon';
 import { closeSheet } from '../nav';
 
 /**
+ * Runs reset each time a sheet that stayed mounted opens again, so it starts clean. Not at mount: its
+ * state is new then, and a reset after the first frame (effects run after it, and a busy page's frame
+ * is late) would wipe what was typed in the meantime.
+ */
+export function useResetOnReopen(open: boolean, reset: () => void) {
+  const was = useRef(open);
+  useEffect(() => {
+    if (open && !was.current) reset();
+    was.current = open;
+  }, [open]);
+}
+
+/**
  * A sheet: rises from the bottom on the Phone, centred at Laptop width. Closes with its X, a tap on the
  * backdrop, Escape, or Android Back. The grab handle is drawn now; dragging it arrives with Gestures.
  * `open` false plays the closing motion before the sheet leaves.
