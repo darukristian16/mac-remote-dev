@@ -102,3 +102,31 @@ test('adding a folder, ~ included, and hiding survive a Console restart; a hidde
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(rows(page)).toHaveText(['hariku', 'noise', 'notes', '~']);
 });
+
+// Preact runs a component's effects after the next frame. On a busy page that frame is late, and
+// whatever was typed in the meantime must not be wiped by the sheet resetting itself as it opens.
+test('what is typed into a sheet just opened is kept, however late its first frame is', async ({ page }) => {
+  await page.addInitScript(() => {
+    const raf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (cb) => raf(() => { setTimeout(() => cb(performance.now()), 400); return 0; }) as unknown as number;
+  });
+  repos('hariku');
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  await page.getByRole('button', { name: 'Add a folder as a Project' }).click();
+  const sheet = page.getByRole('dialog', { name: 'Add a folder as a Project' });
+  const field = sheet.getByLabel('Folder');
+  await expect(field).toHaveValue('~/');
+  await field.fill('~/missing');
+  await page.waitForTimeout(900); // past the late frame and the effects it runs
+  await expect(field).toHaveValue('~/missing');
+  await sheet.getByRole('button', { name: 'Add' }).click();
+  await expect(sheet.getByRole('alert')).toHaveText('~/missing does not exist.');
+
+  // Closed and opened again, it starts clean: the reset on opening is still there.
+  await sheet.getByRole('button', { name: 'Close' }).click();
+  await expect(sheet).toBeHidden();
+  await page.getByRole('button', { name: 'Add a folder as a Project' }).click();
+  await expect(field).toHaveValue('~/');
+  await expect(sheet.getByRole('alert')).toHaveCount(0);
+});

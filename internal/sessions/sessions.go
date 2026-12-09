@@ -401,8 +401,21 @@ func (s *Supervisor) start(ctx context.Context, x Session, dir, args string, siz
 			return Session{}, err
 		}
 	}
+	// The pane and the tmux server's socket, so a hook event that comes at once (Claude changes its id
+	// on /clear) is matched to this session without waiting for the next poll; the poll skips a
+	// session while it starts. Not learned here: the poll learns them.
+	var pane, sock string
+	if out, err := s.tmux(ctx, "display-message", "-p", "-t", x.Tmux+":", "#{pane_id}\t#{socket_path}"); err == nil {
+		pane, sock, _ = strings.Cut(strings.TrimSpace(out), "\t")
+	}
 	s.mu.Lock()
 	s.sessions[id] = &x
+	if pane != "" {
+		s.panes[id] = pane
+	}
+	if sock != "" {
+		s.socket = sock
+	}
 	ended := s.others[id] // a resumed session's Ended row, back if the resume fails
 	delete(s.others, id)
 	s.changed = true

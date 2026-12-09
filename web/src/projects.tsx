@@ -8,7 +8,7 @@ import { AppBar } from './ui/AppBar';
 import { Icon } from './ui/Icon';
 import { Empty, NavRow, Page, Section } from './ui/Page';
 import { FieldError, SearchField, TextField } from './ui/Field';
-import { Sheet } from './ui/Sheet';
+import { Sheet, useResetOnReopen } from './ui/Sheet';
 import { SkeletonRows } from './ui/SkeletonRows';
 import { StatusLabel } from './ui/StatusShape';
 import { useHostReachable } from './ui/UnreachableBanner';
@@ -229,7 +229,7 @@ export function AddProjectSheet({ open }: { open: boolean }) {
   const [path, setPath] = useState('~/');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  useEffect(() => { if (open) { setPath('~/'); setErr(''); setBusy(false); } }, [open]);
+  useResetOnReopen(open, () => { setPath('~/'); setErr(''); setBusy(false); });
 
   const onSubmit = async (e: Event) => {
     e.preventDefault();

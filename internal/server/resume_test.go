@@ -227,7 +227,9 @@ func TestASessionClearedInPlaceIsNotResumable(t *testing.T) {
 	home := t.TempDir()
 	mkdir(t, home, "dev/projects/app/.git")
 	app := canon(t, filepath.Join(home, "dev/projects/app"))
-	c := startConsole(t, h, home)
+	// No poll in the test's time: the Console must know the pane of a session it started the moment the
+	// start returns, as a hook event can come at once.
+	c := startConsolePolling(t, h, home, time.Hour)
 	code, s, msg := startSession(t, c, app, false)
 	if code != 200 {
 		t.Fatalf("start: %d %s", code, msg)
