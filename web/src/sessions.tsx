@@ -20,6 +20,7 @@ import { ApiError, get, link, post, sessionsChanged } from './api';
 import { closeSheet, openSheet, push } from './nav';
 import { loadProjects, projectList, type Project } from './projects';
 import { Store, useStore } from './store';
+import { lastTermSize } from './termsize';
 
 export type SessionStatus = 'working' | 'needs_you' | 'done' | 'failed' | 'ended';
 
@@ -164,7 +165,7 @@ function useResume(path: string, id: string, opened?: () => void): Resume {
   const run = async () => {
     setBusy(true); setErr('');
     try {
-      const r = await post<SessionList>('/api/sessions/resume', { path, id });
+      const r = await post<SessionList>('/api/sessions/resume', { path, id, ...lastTermSize() });
       sessionList.set(r.sessions);
       setBusy(false);
       if (r.session) (opened ?? (() => push({ s: 'session', id: r.session!.id })))();
@@ -330,7 +331,7 @@ export function NewSessionSheet({ open, path }: { open: boolean; path: string })
     if (busy || !online) return;
     setBusy(true); setErr('');
     try {
-      const r = await post<SessionList>('/api/sessions', { path, worktree });
+      const r = await post<SessionList>('/api/sessions', { path, worktree, ...lastTermSize() });
       sessionList.set(r.sessions);
       // push closes the sheet in the same step; closeSheet first would go back after the push.
       if (r.session) push({ s: 'session', id: r.session.id });

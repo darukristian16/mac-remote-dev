@@ -260,9 +260,27 @@ func (s *Supervisor) Sync(ctx context.Context) {
 	}
 }
 
+// Size is a terminal's size in character cells.
+type Size struct {
+	Cols int `json:"cols"`
+	Rows int `json:"rows"`
+}
+
+// DefaultSize is where a session starts when the page sent no usable size.
+var DefaultSize = Size{Cols: 120, Rows: 40}
+
+// OrDefault is z if it is a size a terminal can have (what tmux and a phone or laptop screen
+// reach), else DefaultSize: a size from a page is never a reason not to start.
+func (z Size) OrDefault() Size {
+	if z.Cols < 20 || z.Cols > 500 || z.Rows < 5 || z.Rows > 200 {
+		return DefaultSize
+	}
+	return z
+}
+
 // Start starts a Claude session in the Project folder dir, in a new git worktree if worktree is set.
 // It returns once the session has stayed up for StartCheck, or the reason it ended sooner.
-func (s *Supervisor) Start(ctx context.Context, project string, worktree bool) (Session, error) {
+func (s *Supervisor) Start(ctx context.Context, project string, worktree bool, size Size) (Session, error) {
 	id, err := newID()
 	if err != nil {
 		return Session{}, err
@@ -273,7 +291,7 @@ func (s *Supervisor) Start(ctx context.Context, project string, worktree bool) (
 		x.Worktree = "console-" + id[:8]
 		args += " --worktree " + x.Worktree
 	}
-	return s.start(ctx, x, project, args)
+	return s.start(ctx, x, project, args, size)
 }
 
 // ErrRunning is returned by Resume for a session that is running, here or elsewhere: two claude
@@ -283,7 +301,7 @@ var ErrRunning = errors.New("This session is running. Open it from the Sessions 
 // Resume starts `claude --resume id` in a new tmux session in dir (where the session ran, a worktree
 // of project or project itself; project when dir is gone), keeping the session's id. Its Ended row
 // on the board is replaced by the running one.
-func (s *Supervisor) Resume(ctx context.Context, project, id, dir, worktree string) (Session, error) {
+func (s *Supervisor) Resume(ctx context.Context, project, id, dir, worktree string, size Size) (Session, error) {
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		dir, worktree = project, ""
 	}
@@ -291,7 +309,7 @@ func (s *Supervisor) Resume(ctx context.Context, project, id, dir, worktree stri
 		return Session{}, ErrRunning
 	}
 	x := Session{ID: id, Project: project, Worktree: worktree}
-	return s.start(ctx, x, dir, "--resume "+id)
+	return s.start(ctx, x, dir, "--resume "+id, size)
 }
 
 // Running reports whether the Claude session id runs anywhere: a session on the board that has not
@@ -327,9 +345,11 @@ func (s *Supervisor) UploadDir(id string) string {
 	return filepath.Join(s.o.Uploads, id[:8])
 }
 
-// start runs claude with args in a new tmux session for x in dir. It returns once the session has
+// start runs claude with args in a new tmux session for x in dir, size cells big (the size of the
+// terminal that will show it, so Claude draws its first screen once). It returns once the session has
 // stayed up for StartCheck, or the reason it ended sooner.
-func (s *Supervisor) start(ctx context.Context, x Session, dir, args string) (Session, error) {
+func (s *Supervisor) start(ctx context.Context, x Session, dir, args string, size Size) (Session, error) {
+	size = size.OrDefault()
 	// Once begun, a start is finished even if the request goes away; otherwise tmux may hold a session
 	// the Console does not know about.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostTimeout)
@@ -361,7 +381,7 @@ func (s *Supervisor) start(ctx context.Context, x Session, dir, args string) (Se
 	}
 	// The session starts on a placeholder so it can be set to stay after its process exits before the
 	// real process runs: an immediate exit then still leaves its output to read.
-	if _, err := s.tmux(ctx, "new-session", "-d", "-s", x.Tmux, "-c", dir, "-x", "120", "-y", "40", "sleep 3600"); err != nil {
+	if _, err := s.tmux(ctx, "new-session", "-d", "-s", x.Tmux, "-c", dir, "-x", strconv.Itoa(size.Cols), "-y", strconv.Itoa(size.Rows), "sleep 3600"); err != nil {
 		return Session{}, err
 	}
 	claude := "exec env " + strings.Join(Env, " ") + " " + shellQuote(s.o.Programs[hostprog.Claude]) + " " + args
