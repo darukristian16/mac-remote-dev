@@ -5,7 +5,7 @@
  */
 import { Fragment, type ComponentChildren, type JSX } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { ChevronDown, ChevronUp, Plus, ScrollText, SquareTerminal } from 'lucide-preact';
+import { ChevronDown, ChevronUp, Plus, RotateCcw, ScrollText, SquareTerminal } from 'lucide-preact';
 import { AppBar } from './ui/AppBar';
 import { Icon } from './ui/Icon';
 import { Empty, Page, Section } from './ui/Page';
@@ -154,8 +154,11 @@ function SessionRow({ x, title }: { x: Session; title: string }) {
 // ---- Resume -----------------------------------------------------------------------------------------
 interface Resume { busy: boolean; err: string; run: () => Promise<void> }
 
-/** Resumes a past session of the Project at path and opens its Terminal screen; or keeps the reason it could not. */
-function useResume(path: string, id: string): Resume {
+/**
+ * Resumes a past session of the Project at path and opens its Terminal screen (or runs opened, on the
+ * screen that is already its own); or keeps the reason it could not.
+ */
+function useResume(path: string, id: string, opened?: () => void): Resume {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const run = async () => {
@@ -164,7 +167,7 @@ function useResume(path: string, id: string): Resume {
       const r = await post<SessionList>('/api/sessions/resume', { path, id });
       sessionList.set(r.sessions);
       setBusy(false);
-      if (r.session) push({ s: 'session', id: r.session.id });
+      if (r.session) (opened ?? (() => push({ s: 'session', id: r.session!.id })))();
     } catch (e) {
       setErr(reasonOf(e)); setBusy(false);
     }
@@ -411,12 +414,24 @@ export function SessionScreen({ id }: { id: string }) {
   if (x) last.current = x;
   const p = last.current && projectOf(last.current);
   const ended = state === 'ended' || (list && !x);
+  // Its row on the board, Ended: the same Resume as there, here on the screen that says it ended.
+  const gone = list?.find((s) => s.id === id && s.status === 'ended' && projectOf(s));
+  const r = useResume(gone?.project ?? '', id, () => setState('connecting'));
 
   if (ended) {
     return (
       <Page bar={<AppBar pushed title={p?.name ?? 'Claude session'} />}>
         <Empty icon={SquareTerminal} title="This session has ended"
-          body="Claude exited or its tmux session was closed. Start a new one from its Project." />
+          body={`Claude exited or its tmux session was closed. ${gone ? 'Resume it, or start' : 'Start'} a new one from its Project.`}>
+          {gone && (
+            <>
+              <button type="button" class="btn" onClick={() => void r.run()} disabled={!online || r.busy} aria-busy={r.busy}>
+                {r.busy ? <><span class="spin" aria-hidden="true" /><span class="sr">Resuming</span></> : <><Icon of={RotateCcw} />Resume this session</>}
+              </button>
+              {r.err && <FieldError reason={r.err} />}
+            </>
+          )}
+        </Empty>
       </Page>
     );
   }
