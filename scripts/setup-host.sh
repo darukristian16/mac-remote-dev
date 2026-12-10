@@ -1,8 +1,8 @@
 #!/bin/bash
 # Prepare the Host, or rebuild it: tmux and mosh, Remote Login, Screen Sharing, the default tmux
-# session, the Console built, installed and started by its launchd agent at login, and the Console's
-# Claude Code hooks merged into ~/.claude/settings.json and the uploads folder marked trusted in
-# ~/.claude.json (each asked once, with a backup).
+# session, the Console built, installed and started by its launchd agent at login, its menu bar item
+# by a second one, and the Console's Claude Code hooks merged into ~/.claude/settings.json and the
+# uploads folder marked trusted in ~/.claude.json (each asked once, with a backup).
 #
 # A Console turned off with `console off` is updated but left off.
 #
@@ -22,6 +22,8 @@ BIN="$SUPPORT/bin/console"
 STATE_DIR="$SUPPORT/tsnet"
 LOG_DIR="$HOME/Library/Logs/Console"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+MENU_LABEL="$LABEL.menu"
+MENU_PLIST="$HOME/Library/LaunchAgents/$MENU_LABEL.plist"
 TMUX_SESSION="main"
 BREW_PREFIX="/opt/homebrew"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -145,7 +147,8 @@ fi
 
 xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 new_plist=$(mktemp)
-trap 'rm -f "$new_plist"' EXIT
+menu_new=$(mktemp)
+trap 'rm -f "$new_plist" "$menu_new"' EXIT
 cat >"$new_plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -185,32 +188,35 @@ cat >"$new_plist" <<EOF
 EOF
 plutil -lint -s "$new_plist" || fail "generated agent file is not valid"
 
-loaded() { launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
-# `console off` disables the agent. Not a pipe: grep -q would end it early and fail under pipefail.
-turned_off() { [[ "$(launchctl print-disabled "$DOMAIN" 2>/dev/null)" == *"\"$LABEL\" => disabled"* ]]; }
+# Each of these takes the agent's label (and bootstrap its file); default: the Console's.
+loaded() { launchctl print "$DOMAIN/${1:-$LABEL}" >/dev/null 2>&1; }
+# Disabled by `console off`, or the menu bar item by unticking "Start at login". Not a pipe: grep -q
+# would end it early and fail under pipefail.
+turned_off() { [[ "$(launchctl print-disabled "$DOMAIN" 2>/dev/null)" == *"\"${1:-$LABEL}\" => disabled"* ]]; }
 bootstrap() {
-	local _
+	local _ plist="${2:-$PLIST}"
 	for _ in 1 2 3 4 5; do
-		launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null && return 0
+		launchctl bootstrap "$DOMAIN" "$plist" 2>/dev/null && return 0
 		sleep 1
 	done
-	fail "launchctl bootstrap $DOMAIN $PLIST failed; see $LOG_DIR/console.log"
+	fail "launchctl bootstrap $DOMAIN $plist failed; see the logs in $LOG_DIR"
 }
 unload() {
 	local _
-	launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-	for _ in 1 2 3 4 5 6 7 8 9 10; do loaded || return 0; sleep 1; done
+	launchctl bootout "$DOMAIN/${1:-$LABEL}" 2>/dev/null || true
+	for _ in 1 2 3 4 5 6 7 8 9 10; do loaded "${1:-}" || return 0; sleep 1; done
 }
-# The agent must be running a few seconds after it is (re)loaded; say why if not.
+running() { [[ "$(launchctl print "$DOMAIN/${1:-$LABEL}" 2>/dev/null)" == *"state = running"* ]]; }
+# An agent must be running a few seconds after it is (re)loaded; say why if not.
 check_running() {
-	local _ info why
+	local _ info why label="${1:-$LABEL}"
 	for _ in 1 2 3 4 5 6 7 8 9 10; do
-		info=$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null || true)
-		printf '%s\n' "$info" | grep -q '^[[:space:]]*state = running' && return 0
+		running "$label" && return 0
 		sleep 1
 	done
+	info=$(launchctl print "$DOMAIN/$label" 2>/dev/null || true)
 	why=$(printf '%s\n' "$info" | awk -F' = ' '/last exit (reason|code)/ { print $2; exit }' || true)
-	fail "the Console agent is not running${why:+ (last exit: $why)}; see $LOG_DIR/console.log"
+	fail "the agent $label is not running${why:+ (last exit: $why)}; see the logs in $LOG_DIR"
 }
 
 # A Console started by hand on the same state folder would fight the agent for the tailnet identity.
@@ -250,6 +256,75 @@ else
 fi
 
 turned_off || check_running
+
+step "Menu bar item (turns the Console off and on)"
+# The same executable in its second mode, under an agent of its own, so that it is still there when
+# the Console is off. Not restarted after "Quit menu bar item" (exit 0), only after a crash.
+cat >"$menu_new" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>$MENU_LABEL</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>$(xml "$BIN")</string>
+		<string>menubar</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>$BREW_PREFIX/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>StandardOutPath</key>
+	<string>$(xml "$LOG_DIR/menubar.log")</string>
+	<key>StandardErrorPath</key>
+	<string>$(xml "$LOG_DIR/menubar.log")</string>
+</dict>
+</plist>
+EOF
+plutil -lint -s "$menu_new" || fail "generated menu bar agent file is not valid"
+# A new executable needs a reload here too, for the same reason as the Console.
+stale=$binary_changed
+if [ -f "$MENU_PLIST" ] && cmp -s "$menu_new" "$MENU_PLIST"; then
+	ok "menu bar agent file up to date ($MENU_PLIST)"
+else
+	install -m 0644 "$menu_new" "$MENU_PLIST"
+	changed "menu bar agent file installed ($MENU_PLIST)"
+	stale=1
+fi
+if turned_off "$MENU_LABEL"; then
+	# "Start at login" is unticked: leave it so. One that is running now still gets the new executable.
+	if [ "$stale" = 1 ] && loaded "$MENU_LABEL"; then
+		unload "$MENU_LABEL"
+		launchctl enable "$DOMAIN/$MENU_LABEL"
+		bootstrap "$MENU_LABEL" "$MENU_PLIST"
+		launchctl disable "$DOMAIN/$MENU_LABEL"
+		check_running "$MENU_LABEL"
+		changed "menu bar item restarted (still not starting at login)"
+	else
+		ok "menu bar item does not start at login (unticked in its menu)"
+	fi
+elif [ "$stale" = 0 ] && running "$MENU_LABEL"; then
+	ok "menu bar item running"
+else
+	if loaded "$MENU_LABEL"; then unload "$MENU_LABEL"; fi
+	bootstrap "$MENU_LABEL" "$MENU_PLIST"
+	check_running "$MENU_LABEL"
+	changed "menu bar item started"
+fi
 
 step "Claude Code hooks (Session status on the Sessions board)"
 # Every Claude session on the Host reports its status through `console hook`. Only the Console's own

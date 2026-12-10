@@ -97,11 +97,23 @@ type Usage struct {
 	// DevServers and Previews are counted once the Console can start them.
 	DevServers int `json:"devServers"`
 	Previews   int `json:"previews"`
+	// URL is the Console's address on the tailnet; empty until it has joined it.
+	URL string `json:"url,omitempty"`
+}
+
+// SetURL records the Console's address on the tailnet, once it has joined.
+func (s *Supervisor) SetURL(u string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.url = u
 }
 
 // Usage reports what the Console is using now.
 func (s *Supervisor) Usage(ctx context.Context) Usage {
-	u := Usage{Sessions: s.owned()}
+	s.mu.Lock()
+	u := Usage{URL: s.url}
+	s.mu.Unlock()
+	u.Sessions = s.owned()
 	if u.Sessions == nil {
 		u.Sessions = []Session{}
 	}

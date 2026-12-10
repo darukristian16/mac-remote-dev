@@ -15,6 +15,33 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 )
 
+// hostAgent is the installed Console's agent, and the programs to run it with. binDir and home are
+// for tests; empty means the Host's own.
+func hostAgent(binDir, home string) (hostprog.Programs, *power.Agent, error) {
+	if home == "" {
+		h, err := os.UserHomeDir()
+		if err != nil {
+			return nil, nil, err
+		}
+		home = h
+	}
+	progs := hostprog.Defaults()
+	if binDir != "" {
+		progs = hostprog.InDir(binDir)
+	}
+	support := filepath.Join(home, "Library", "Application Support", "Console")
+	return progs, &power.Agent{
+		Programs: progs,
+		UID:      os.Getuid(),
+		Label:    power.Label,
+		Plist:    filepath.Join(home, "Library", "LaunchAgents", power.Label+".plist"),
+		Socket:   filepath.Join(support, "console.sock"),
+		Leftovers: func(ctx context.Context) error {
+			return sessions.New(sessions.Options{Programs: progs, Board: filepath.Join(support, "sessions.json")}).Shutdown(ctx)
+		},
+	}, nil
+}
+
 // runPower is `console off|on|status`, on the Host (ADR 0005): turn the Console off, ending
 // everything it started, until it is turned on again; turn it on; or say which it is.
 func runPower(verb string, args []string) int {
@@ -24,34 +51,15 @@ func runPower(verb string, args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *home == "" {
-		h, err := os.UserHomeDir()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		*home = h
-	}
-	progs := hostprog.Defaults()
-	if *binDir != "" {
-		progs = hostprog.InDir(*binDir)
+	progs, a, err := hostAgent(*binDir, *home)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
 	}
 	setLocale()
-	support := filepath.Join(*home, "Library", "Application Support", "Console")
-	a := &power.Agent{
-		Programs: progs,
-		UID:      os.Getuid(),
-		Label:    power.Label,
-		Plist:    filepath.Join(*home, "Library", "LaunchAgents", power.Label+".plist"),
-		Socket:   filepath.Join(support, "console.sock"),
-		Leftovers: func(ctx context.Context) error {
-			return sessions.New(sessions.Options{Programs: progs, Board: filepath.Join(support, "sessions.json")}).Shutdown(ctx)
-		},
-	}
 	// Run from a terminal inside a Console session, `off` ends that terminal too: carry on without it.
 	signal.Ignore(syscall.SIGHUP, syscall.SIGPIPE)
 	ctx := context.Background()
-	var err error
 	switch verb {
 	case "off":
 		// Off ends the Console's sessions: from inside one it would end this command half way through.

@@ -25,11 +25,12 @@ func sockDir(t *testing.T) string {
 }
 
 type rec struct {
-	mu   sync.Mutex
-	pane string
-	tmux string
-	raw  string
-	err  error
+	mu    sync.Mutex
+	offBy time.Time
+	pane  string
+	tmux  string
+	raw   string
+	err   error
 }
 
 func (r *rec) Hook(pane, tmux string, raw []byte) error {
@@ -40,7 +41,12 @@ func (r *rec) Hook(pane, tmux string, raw []byte) error {
 }
 
 func (r *rec) Usage(context.Context) sessions.Usage { return sessions.Usage{} }
-func (r *rec) Shutdown(context.Context) error       { return nil }
+func (r *rec) Shutdown(ctx context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.offBy, _ = ctx.Deadline()
+	return nil
+}
 
 func TestSendReachesTheHandler(t *testing.T) {
 	p := filepath.Join(sockDir(t), "console.sock")
@@ -124,5 +130,28 @@ func TestListenRemovesAStaleSocketOnly(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(f); string(b) != "keep" {
 		t.Fatal("a regular file was removed")
+	}
+}
+
+// The Console must give up before whoever asked does. Otherwise `off` reports a failure while the
+// Console goes on, and is left refusing new sessions.
+func TestOffGivesUpBeforeTheAskerDoes(t *testing.T) {
+	p := filepath.Join(sockDir(t), "console.sock")
+	ln, err := Listen(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &rec{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go Serve(ctx, ln, Handler(r))
+	asked := time.Now()
+	if err := Off(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.offBy.IsZero() || !r.offBy.Before(asked.Add(offTimeout)) {
+		t.Fatalf("shutting down has until %v; the asker waits until %v", r.offBy, asked.Add(offTimeout))
 	}
 }

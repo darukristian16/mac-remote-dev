@@ -53,13 +53,15 @@ func main() {
 			os.Exit(runTrustUploads(os.Args[2:]))
 		case "off", "on", "status":
 			os.Exit(runPower(os.Args[1], os.Args[2:]))
+		case "menubar":
+			os.Exit(runMenubar(os.Args[2:]))
 		}
 	}
 	var (
 		stateDir  = flag.String("state-dir", "", "persistent folder for the tsnet node's state (required unless --dev-listen); never a temp folder")
 		hostname  = flag.String("hostname", "console", "the Console's device name on the tailnet")
 		allow     = flag.String("allow", "", "comma-separated tailnet machine names that may use the Console (the Laptop and the Phone)")
-		binDir    = flag.String("bin-dir", "", "run external programs (docker, tmux, claude, launchctl, tailscale, git, ps) from this folder instead of the Host's")
+		binDir    = flag.String("bin-dir", "", "run external programs (docker, tmux, claude, launchctl, tailscale, git, ps, osascript, open) from this folder instead of the Host's")
 		devListen = flag.String("dev-listen", "", "skip tsnet and listen on this loopback address (development and tests only)")
 		devDevice = flag.String("dev-device", "", "with --dev-listen: the device every request comes from")
 		heartbeat = flag.Duration("heartbeat", 15*time.Second, "interval of the live stream's ping")
@@ -385,6 +387,7 @@ func runTailnet(ctx context.Context, cfg server.Config, stateDir, hostname strin
 	if st != nil && st.Self != nil {
 		name = strings.TrimSuffix(st.Self.DNSName, ".")
 	}
+	cfg.Sessions.SetURL("https://" + name)
 	log.Printf("serving https://%s (allowed: %s)", name, strings.Join(cfg.Allow, ", "))
 	return serve(ctx, ln, server.New(cfg))
 }

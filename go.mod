@@ -3,6 +3,7 @@ module github.com/darukristian16/mac-remote-dev
 go 1.27.4
 
 require (
+	fyne.io/systray v1.12.2
 	github.com/coder/websocket v1.8.15
 	github.com/creack/pty v1.1.24
 	golang.org/x/sys v0.50.0

@@ -287,3 +287,14 @@ func TestTurnOffThatCannotEndSessionsLeavesTheConsoleOn(t *testing.T) {
 		t.Fatalf("launchctl %q", got)
 	}
 }
+
+func TestStatusGivesTheConsolesAddress(t *testing.T) {
+	s := sessions.New(sessions.Options{Programs: testkit.NewFakes(t).Programs()})
+	if u := s.Usage(context.Background()); u.URL != "" {
+		t.Fatalf("before joining the tailnet: %q", u.URL)
+	}
+	s.SetURL("https://console.tail1234.ts.net")
+	if u := s.Usage(context.Background()); u.URL != "https://console.tail1234.ts.net" {
+		t.Fatalf("%q", u.URL)
+	}
+}

@@ -52,8 +52,11 @@ func Handler(h Console) http.Handler {
 		_ = json.NewEncoder(w).Encode(h.Usage(r.Context()))
 	})
 	mux.HandleFunc("POST /off", func(w http.ResponseWriter, r *http.Request) {
-		// Ending sessions once begun is finished, even if the asker goes away.
-		if err := h.Shutdown(context.WithoutCancel(r.Context())); err != nil {
+		// Ending sessions once begun is finished, even if the asker goes away, but given up on before
+		// the asker would: it must hear of a failure.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), offTimeout-15*time.Second)
+		defer cancel()
+		if err := h.Shutdown(ctx); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}

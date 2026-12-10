@@ -178,7 +178,7 @@ The first usable slice is: the Console under launchd on tsnet, listing Projects,
 ### Host access through one seam
 
 - The Console touches the Host only through **external programs and the filesystem**: `docker` (containers, Compose groups, logs, health), `tmux` (dev servers, default session), `claude` (one per Console-started Claude session, inside tmux), `launchctl`, `tailscale` (Previews via `serve`, status), `git` and `ps` (the memory the Console is using), plus direct filesystem access for Files. The path of each program is configuration, so tests and the Host differ only in which programs are configured.
-- **Caller identity** comes from tsnet's who-is lookup behind one small resolver that returns the calling device. The allow-list holds the Laptop and the Phone; anything else gets 403. The Tailscale access rule (only Laptop and Phone may reach `console`) is the outer layer; the resolver is the inner one.
+- **Caller identity** comes from tsnet's who-is lookup behind one small resolver that returns the calling device. The allow-list holds the Laptop, the Phone and the Host (for "Open Console" in the menu bar); anything else gets 403. The Tailscale access rule (only those three may reach `console`, the Host only on 443) is the outer layer; the resolver is the inner one.
 
 ### Projects
 
