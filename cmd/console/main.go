@@ -51,13 +51,15 @@ func main() {
 			os.Exit(runHooks(os.Args[2:]))
 		case "trust-uploads":
 			os.Exit(runTrustUploads(os.Args[2:]))
+		case "off", "on", "status":
+			os.Exit(runPower(os.Args[1], os.Args[2:]))
 		}
 	}
 	var (
 		stateDir  = flag.String("state-dir", "", "persistent folder for the tsnet node's state (required unless --dev-listen); never a temp folder")
 		hostname  = flag.String("hostname", "console", "the Console's device name on the tailnet")
 		allow     = flag.String("allow", "", "comma-separated tailnet machine names that may use the Console (the Laptop and the Phone)")
-		binDir    = flag.String("bin-dir", "", "run external programs (docker, tmux, claude, launchctl, tailscale, git) from this folder instead of the Host's")
+		binDir    = flag.String("bin-dir", "", "run external programs (docker, tmux, claude, launchctl, tailscale, git, ps) from this folder instead of the Host's")
 		devListen = flag.String("dev-listen", "", "skip tsnet and listen on this loopback address (development and tests only)")
 		devDevice = flag.String("dev-device", "", "with --dev-listen: the device every request comes from")
 		heartbeat = flag.Duration("heartbeat", 15*time.Second, "interval of the live stream's ping")
@@ -104,12 +106,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// launchd gives the Console no locale. tmux then prints tabs and non-ASCII as "_", and the
-	// tmux sessions the Console starts (and the Claude sessions in them) would not be UTF-8. The owner's
-	// terminal sets one; set the character type the same way, without choosing a language.
-	if os.Getenv("LC_ALL") == "" && os.Getenv("LC_CTYPE") == "" && os.Getenv("LANG") == "" {
-		os.Setenv("LC_CTYPE", "UTF-8")
-	}
+	setLocale()
 
 	// Claude sessions run in tmux sessions that outlive the Console; a restarted Console takes over
 	// the ones still running (ADR 0006).
@@ -144,6 +141,16 @@ func main() {
 	}
 	if err := runTailnet(ctx, cfg, *stateDir, *hostname); err != nil {
 		log.Fatal(err)
+	}
+}
+
+// setLocale gives the Console the UTF-8 character type launchd does not: without it tmux prints tabs
+// and non-ASCII as "_", and the tmux sessions the Console starts (and the Claude sessions in them)
+// would not be UTF-8. The owner's terminal sets one; set the character type the same way, without
+// choosing a language.
+func setLocale() {
+	if os.Getenv("LC_ALL") == "" && os.Getenv("LC_CTYPE") == "" && os.Getenv("LANG") == "" {
+		os.Setenv("LC_CTYPE", "UTF-8")
 	}
 }
 

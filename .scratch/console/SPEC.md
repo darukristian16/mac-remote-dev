@@ -177,7 +177,7 @@ The first usable slice is: the Console under launchd on tsnet, listing Projects,
 
 ### Host access through one seam
 
-- The Console touches the Host only through **external programs and the filesystem**: `docker` (containers, Compose groups, logs, health), `tmux` (dev servers, default session), `claude` (one per Console-started Claude session, inside tmux), `launchctl`, `tailscale` (Previews via `serve`, status) and `git`, plus direct filesystem access for Files. The path of each program is configuration, so tests and the Host differ only in which programs are configured.
+- The Console touches the Host only through **external programs and the filesystem**: `docker` (containers, Compose groups, logs, health), `tmux` (dev servers, default session), `claude` (one per Console-started Claude session, inside tmux), `launchctl`, `tailscale` (Previews via `serve`, status), `git` and `ps` (the memory the Console is using), plus direct filesystem access for Files. The path of each program is configuration, so tests and the Host differ only in which programs are configured.
 - **Caller identity** comes from tsnet's who-is lookup behind one small resolver that returns the calling device. The allow-list holds the Laptop and the Phone; anything else gets 403. The Tailscale access rule (only Laptop and Phone may reach `console`) is the outer layer; the resolver is the inner one.
 
 ### Projects
@@ -240,7 +240,7 @@ The first usable slice is: the Console under launchd on tsnet, listing Projects,
 ### Menu bar item
 
 - The same executable runs in a second mode as the Menu bar item, started by its own launchd agent at login, so it outlives the Console (ADR 0005). It is a macOS status item using the template icons in `docs/design/assets/` and the menu described in `docs/design/DESIGN.md`.
-- It controls the Console through launchd: on = Console agent loaded and running; off = Console asked to shut down cleanly, then its agent unloaded and kept unloaded across reboots. The on/off choice is stored with the Console config.
+- It controls the Console through launchd: on = Console agent loaded and running; off = Console asked to shut down cleanly, then its agent unloaded and kept unloaded across reboots. The on/off choice is kept by launchd (off disables the agent), so it holds across reboots before any of the Console's code runs.
 - On a clean shutdown the Console stops everything it started (its Claude session windows, dev server windows, running Quick commands, the `serve` ports it created) and only those. It never stops Docker containers or tmux sessions it did not create.
 - The Console exposes a small local status for the Menu bar item (running or not, memory in use, counts of Claude sessions, dev servers and Previews; it also receives hook events from `console hook`), reachable only from the Host itself, not over the tailnet.
 

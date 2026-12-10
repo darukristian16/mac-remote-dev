@@ -172,6 +172,23 @@ The Console runs each Claude session as the real `claude` in a tmux session of i
 "$HOME/Library/Application Support/Console/bin/console" hooks uninstall
 ```
 
+### Turning the Console off and on
+
+In a terminal on the Host that is not one of the Console's own sessions (Ghostty, or Termius; `off` refuses to run inside one):
+
+```sh
+CONSOLE="$HOME/Library/Application Support/Console/bin/console"
+"$CONSOLE" status   # On or Off, memory in use, the Claude sessions it runs
+"$CONSOLE" off      # ends the Claude sessions the Console started, then stops it
+"$CONSOLE" on
+```
+
+- `off` ends only what the Console started. Your own tmux sessions, Claude sessions started in Ghostty or Termius, and Docker containers keep running.
+- It stays off after a reboot, and `scripts/setup-host.sh` updates it without turning it on.
+- While it is off the Phone cannot reach it, so turning it on needs the Host (a terminal there, or Screen Sharing).
+- The ended sessions are listed as Ended, with Resume, once it is on again.
+- A restart of the Console (an install, a crash) is not `off`: its sessions keep running.
+
 ## 10. Later issues
 
 - **Menu bar item** (issue 06): its own launch agent, added to the setup script then.

@@ -4,4 +4,4 @@
 set -eu
 bin=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 mkdir -p "$2"
-for p in docker tmux claude launchctl tailscale git; do ln -sf "$bin" "$2/$p"; done
+for p in docker tmux claude launchctl tailscale git ps; do ln -sf "$bin" "$2/$p"; done
