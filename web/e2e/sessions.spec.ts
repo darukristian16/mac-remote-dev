@@ -378,6 +378,59 @@ test('Scrollback shows the session as text, finds in it from the newest match, a
   await expect(term).toContainText('got alpha two');
 });
 
+// A character takes the cells xterm gives it (its Unicode "6", counted by code point): an emoji with a
+// skin tone, a joiner or a flag takes one each for its pieces, a mark none. Scrollback puts each such
+// cluster in exactly those cells, so what follows it is in the column the terminal has it in. The
+// cells are those of the bytes tmux sends xterm, read back from xterm itself.
+test('Scrollback puts a character cluster in the cells xterm gives it, so the text after it is in its column', async ({ page }) => {
+  const cases: [string, string, number][] = [
+    ['heart with VS16', '❤️', 1], ['heart', '❤', 1], ['thumbs up', '👍', 1], ['thumbs up with a skin tone', '👍🏽', 2],
+    ['family joined by ZWJ', '👨‍👩‍👧', 3], ['flag', '🇯🇵', 2], ['e with an accent mark', 'e\u0301', 1],
+    ['ka with a dakuten mark', 'か\u3099', 2], ['woman, heart, man joined', '👩‍❤️‍👨', 3], ['keycap 1', '1\uFE0F\u20E3', 1],
+    ['wide', 'が', 2], ['C1 control (none)', '\u0085', 0], ['Hangul jamo filler (none)', '\u1160', 0],
+    ['mark added after xterm\'s table (a cell of its own)', 'क\u093a', 2],
+  ];
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  await page.getByRole('button', { name: /^app/ }).click();
+  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('dialog', { name: 'New Claude session' }).getByRole('button', { name: 'Start' }).click();
+  await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+  const lines = ['0123456789', ...cases.map(([, g], i) => `[${i}:A${g}]`)];
+  await page.route('**/api/sessions/*/scrollback', (r) => r.fulfill({ json: { text: lines.join('\n'), cols: 80 } }));
+  await page.getByRole('button', { name: 'Scrollback' }).click();
+  const text = page.locator('main pre.prose');
+  await expect(text).toContainText(`[${cases.length - 1}:A`);
+  await page.evaluate(() => document.fonts.ready);
+
+  // From each line's A to its ] is one cell for A and the cluster's cells.
+  const got = await text.evaluate((root, n) => {
+    const nodes: Text[] = [];
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let t = w.nextNode(); t; t = w.nextNode()) nodes.push(t as Text);
+    const full = nodes.map((t) => t.data).join('');
+    const x = (g: number) => {
+      let o = g, t = nodes[0];
+      for (const node of nodes) { t = node; if (o < node.data.length) break; o -= node.data.length; }
+      const r = document.createRange(); r.setStart(t, o); r.setEnd(t, o + 1);
+      return r.getBoundingClientRect().left;
+    };
+    const ref = full.indexOf('0123456789');
+    const pitch = (x(ref + 9) - x(ref)) / 9;
+    const out: number[] = [];
+    let from = ref + 10;
+    for (let i = 0; i < n; i++) {
+      const a = full.indexOf(`[${i}:A`, from);
+      const close = full.indexOf(']', a);
+      from = close;
+      out.push(Math.round(((x(close) - x(a + `[${i}:`.length)) / pitch - 1) * 100) / 100);
+    }
+    return out;
+  }, cases.length);
+  const off = cases.map(([name, , want], i) => ({ name, want, got: got[i] })).filter((r) => Math.abs(r.got - r.want) > 0.06);
+  expect(off).toEqual([]);
+});
+
 test('Scrollback fits a full row in the terminal\'s own columns, even where they are tighter than the font', async ({ page }) => {
   await page.goto(c.url);
   await tab(page, 'Projects').click();

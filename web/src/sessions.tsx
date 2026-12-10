@@ -21,6 +21,7 @@ import { closeSheet, openSheet, push } from './nav';
 import { loadProjects, projectList, type Project } from './projects';
 import { Store, useStore } from './store';
 import { lastTermSize } from './termsize';
+import { cells } from './cellwidth';
 
 export type SessionStatus = 'working' | 'needs_you' | 'done' | 'failed' | 'ended';
 
@@ -471,31 +472,52 @@ function matches(text: string, q: string): number[] {
   return out;
 }
 
+const NON_ASCII = /[^\x00-\x7e]/u;
+/** The spacing recorded for a cluster of code points that take no cell of their own (a control, a filler): drawn as nothing, as xterm draws it. */
+const NO_CELL = NaN;
+const segmenter = typeof Intl !== 'undefined' && 'Segmenter' in Intl ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+
+/** The cells xterm gives a character cluster: those of its code points, one each for a skin tone, a joiner's neighbours, a flag's halves, and none for a mark. */
+function clusterCells(cluster: string): number {
+  let n = 0;
+  for (const c of cluster) n += cells(c.codePointAt(0)!);
+  return n;
+}
+
+/**
+ * s as the pieces that are drawn as one: a character with its marks, an emoji with its skin tone or
+ * joined to others. Without Intl.Segmenter, a character and the zero-width code points after it.
+ */
+function clusters(s: string): string[] {
+  if (segmenter) return Array.from(segmenter.segment(s), (x) => x.segment);
+  const out: string[] = [];
+  for (const c of s) {
+    if (out.length && cells(c.codePointAt(0)!) === 0) out[out.length - 1] += c;
+    else out.push(c);
+  }
+  return out;
+}
+
+type Cells = { base: number; each: Map<string, number> };
+
 /**
  * The spacing that puts a terminal's text in the terminal's own cells. xterm's cell is the canvas's
  * width of "W" (CharSizeService), and it spaces every row to it (DomRenderer); on a phone the page
  * draws Plex Mono wider than that, so a full row wrapped here. And a character from a fallback font
  * (⏺ from the symbol font, ─ from the device's own) is wider or narrower than a cell; xterm evens
  * each to its cells, and so does this. base is the spacing for every character, each the spacing for
- * the ones that differ, measured once in a hidden copy of the text box after the fonts have loaded. Its cells are counted as xterm counts them (wide); a mark, a joiner or a
- * variation selector takes none and stays with the character before it (zeroWidth).
+ * the clusters that differ, measured once in a hidden copy of the text box after the fonts have
+ * loaded. A cluster's cells are counted as xterm counts them (cellwidth.ts): a skin tone, a flag's
+ * halves or the people of a joined emoji take one each (two for a wide character), a mark or a
+ * joiner none; a cluster is spaced as one, though the font draws it as a single glyph.
  */
-/** Two cells for an East Asian wide character, as in xterm's default table (UnicodeV6.ts in @xterm/xterm). */
-function wide(c: number): boolean {
-  return c >= 0x1100 && (c <= 0x115f || c === 0x2329 || c === 0x232a
-    || (c >= 0x2e80 && c <= 0xa4cf && c !== 0x303f) || (c >= 0xac00 && c <= 0xd7a3)
-    || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe10 && c <= 0xfe19) || (c >= 0xfe30 && c <= 0xfe6f)
-    || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6)
-    || (c >= 0x20000 && c <= 0x2fffd) || (c >= 0x30000 && c <= 0x3fffd));
-}
-
-const zeroWidth = /[\p{Mn}\p{Me}\p{Cf}]/u;
-
-type Cells = { base: number; each: Map<string, number> };
-
 async function cellSpacing(text: string, room: number, cols: number): Promise<Cells> {
   const each = new Map<string, number>();
-  const chars = [...new Set(text.match(/[^\x00-\x7e]/gu) ?? [])];
+  // The clusters with a character that is not ASCII, each once; the rest of the text is the font's own.
+  const chars = new Set<string>();
+  for (const line of text.split('\n')) {
+    if (NON_ASCII.test(line)) for (const c of clusters(line)) if (NON_ASCII.test(c)) chars.add(c);
+  }
   const box = document.createElement('pre');
   box.className = 'prose log';
   box.setAttribute('aria-hidden', 'true');
@@ -504,7 +526,7 @@ async function cellSpacing(text: string, room: number, cols: number): Promise<Ce
   try {
     const cs = getComputedStyle(box);
     const font = `${cs.fontSize} ${cs.fontFamily}`;
-    await document.fonts.load(font, 'W' + chars.join(''));
+    await document.fonts.load(font, 'W' + [...chars].join(''));
     // A character's advance as drawn, with a spacing after it: measured, not added up, since a
     // device may round the glyph and the spacing (a phone draws at whole device pixels).
     const width = (c: string, spacing = 0) => {
@@ -538,9 +560,9 @@ async function cellSpacing(text: string, room: number, cols: number): Promise<Ce
     const cell = Math.min(Math.floor(raw * n) / n, Math.floor(((room - 1 / devicePixelRatio) / n) * 1000) / 1000);
     const base = fit('W', cell);
     for (const c of chars) {
-      if (zeroWidth.test(c)) continue;
-      if (width(c) < cell / 4) continue;
-      const d = fit(c, (wide(c.codePointAt(0)!) ? 2 : 1) * cell);
+      const n = clusterCells(c);
+      if (n === 0) { each.set(c, NO_CELL); continue; }
+      const d = fit(c, n * cell);
       if (Math.abs(d - base) > 0.01) each.set(c, d);
     }
     return { base, each };
@@ -550,23 +572,19 @@ async function cellSpacing(text: string, room: number, cols: number): Promise<Ce
 }
 
 /**
- * s with each run of characters that take the same spacing in a span that adds it; a zero-width
- * character after one stays in its span, so the two are drawn as one.
+ * s with each run of clusters that take the same spacing in a span that adds it. A cluster is
+ * spaced as one (an emoji joined to others is one glyph, drawn in the cells xterm gives its parts).
  */
 function evened(s: string, spacing: Map<string, number>): ComponentChildren {
-  if (!spacing.size) return s;
+  if (!spacing.size || !NON_ASCII.test(s)) return s;
   const out: ComponentChildren[] = [];
   let plain = '', run = '', d = 0;
   const endRun = () => {
     if (run) out.push(<span style={{ letterSpacing: `${d}px` }}>{run}</span>);
     run = '';
   };
-  for (const c of s) {
+  for (const c of clusters(s)) {
     const v = spacing.get(c);
-    if (v === undefined && run && zeroWidth.test(c)) {
-      run += c;
-      continue;
-    }
     if (v === undefined) {
       endRun();
       plain += c;
@@ -574,6 +592,11 @@ function evened(s: string, spacing: Map<string, number>): ComponentChildren {
     }
     if (plain) out.push(plain);
     plain = '';
+    if (Number.isNaN(v)) {
+      endRun();
+      out.push(<span style={{ fontSize: 0, letterSpacing: 0 }}>{c}</span>);
+      continue;
+    }
     if (v !== d) endRun();
     run += c;
     d = v;
