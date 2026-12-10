@@ -92,7 +92,11 @@ type Console struct {
 	HookSocket string
 	// Uploads is the folder files sent to sessions land in.
 	Uploads string
-	srv     *httptest.Server
+	// Sessions is the Console's supervisor, to answer a waiting prompt with.
+	Sessions *sessions.Supervisor
+	// StopSocket stops the Host-only socket, dropping any hook still waiting on it.
+	StopSocket func()
+	srv        *httptest.Server
 }
 
 // Start runs the handler on an httptest server with every external program replaced by a fake.
@@ -141,7 +145,7 @@ func Start(t testing.TB, o Options) *Console {
 	ss := sessions.New(sessions.Options{Programs: progs, Shell: o.Shell, Poll: o.Poll,
 		Board: filepath.Join(filepath.Dir(o.Config), "sessions.json"), Boot: o.Boot,
 		StartCheck: o.StartCheck, EndWait: time.Second, OnChange: func() { hub.Notify("sessions") },
-		ProjectOf: ps.Of, Uploads: o.Uploads})
+		ProjectOf: ps.Of, Uploads: o.Uploads, Home: o.Home})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { ss.Run(ctx); close(done) }()
@@ -157,7 +161,9 @@ func Start(t testing.TB, o Options) *Console {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { _ = local.Serve(ctx, ln, local.Handler(ss)) }()
+	sockCtx, stopSocket := context.WithCancel(ctx)
+	sockDone := make(chan struct{})
+	go func() { _ = local.Serve(sockCtx, ln, local.Handler(ss)); close(sockDone) }()
 	h := server.New(server.Config{
 		Resolver: Resolver, Allow: []string{Laptop, Phone}, Programs: progs,
 		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat, Projects: ps, Sessions: ss, Hub: hub,
@@ -165,7 +171,8 @@ func Start(t testing.TB, o Options) *Console {
 	})
 	s := httptest.NewServer(h)
 	t.Cleanup(s.Close)
-	return &Console{URL: s.URL, Fakes: fk, Home: o.Home, Config: o.Config, HookSocket: sock, Uploads: o.Uploads, srv: s}
+	return &Console{URL: s.URL, Fakes: fk, Home: o.Home, Config: o.Config, HookSocket: sock, Uploads: o.Uploads, Sessions: ss,
+		StopSocket: func() { stopSocket(); <-sockDone }, srv: s}
 }
 
 // Request sends a request as the given device.

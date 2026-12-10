@@ -1,7 +1,8 @@
 // Package local is the Console's Host-only endpoint: a Unix socket only the owner's user can open,
 // never served on the tailnet. `console hook` sends Claude Code's hook events to it (SPEC: Session
-// status); the Menu bar item (ADR 0005) reads the Console's status from it and asks it to end what it
-// started before turning it off.
+// status), and `console hook --wait` asks it for the owner's answer to a permission prompt. The Menu
+// bar item (ADR 0005) reads the Console's status from it and asks it to end what it started before
+// turning it off.
 package local
 
 import (
@@ -35,6 +36,14 @@ type Event struct {
 // Hooks receives hook events.
 type Hooks interface {
 	Hook(pane, tmux string, raw []byte) error
+	// Hold applies the event as Hook does, then blocks until the owner answers its permission prompt
+	// or ctx ends. "" means no decision.
+	Hold(ctx context.Context, pane, tmux string, raw []byte) (sessions.Decision, error)
+}
+
+// answer is the body of a decision sent back to `console hook --wait`.
+type answer struct {
+	Decision sessions.Decision `json:"decision"`
 }
 
 // Console is what the local endpoint serves.
@@ -73,6 +82,29 @@ func Handler(h Console) http.Handler {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /ask", func(w http.ResponseWriter, r *http.Request) {
+		// The whole body is read first: only then does r.Context() end when the hook goes away.
+		var ev Event
+		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxEvent+4096))
+		if err == nil {
+			err = json.Unmarshal(b, &ev)
+		}
+		if err != nil {
+			http.Error(w, "not a hook event: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		d, err := h.Hold(r.Context(), ev.Pane, ev.Tmux, ev.Event)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if d != sessions.Allow && d != sessions.Deny {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(answer{d})
 	})
 	return mux
 }
@@ -152,6 +184,49 @@ func Send(socket, pane, tmux string, in io.Reader, timeout time.Duration) error 
 		return fmt.Errorf("console: %s", bytes.TrimSpace(msg))
 	}
 	return nil
+}
+
+// Ask sends a permission prompt's event to the Console at socket and waits up to timeout for the
+// owner's answer. "" with no error means there is no decision. Only a complete 200 holding exactly
+// allow or deny is a decision; anything else is "" and an error.
+func Ask(socket, pane, tmux string, event []byte, timeout time.Duration) (sessions.Decision, error) {
+	body, err := json.Marshal(Event{Pane: pane, Tmux: tmux, Event: event})
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://console/ask", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	c := client(socket)
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := c.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	const most = 1024 // an answer is a few bytes
+	b, err := io.ReadAll(io.LimitReader(res.Body, most+1))
+	if err != nil {
+		return "", err
+	}
+	switch res.StatusCode {
+	case http.StatusNoContent:
+		return "", nil
+	case http.StatusOK:
+		// A map, not a struct: struct fields match keys in any case.
+		var a map[string]sessions.Decision
+		if len(b) <= most && json.Unmarshal(b, &a) == nil && len(a) == 1 {
+			if d := a["decision"]; d == sessions.Allow || d == sessions.Deny {
+				return d, nil
+			}
+		}
+		return "", errors.New("console: not a decision")
+	}
+	return "", fmt.Errorf("console: %s", bytes.TrimSpace(b))
 }
 
 // ErrUnreachable means no Console answers on the socket: it is off, or not working.
