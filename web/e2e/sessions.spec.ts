@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
@@ -732,6 +732,199 @@ test('a command too long to show has no buttons', async ({ page }) => {
   await expect(row).toContainText(IN_TERMINAL);
   await expect(row.getByRole('button')).toHaveCount(0);
   await expect(row.locator('pre')).toHaveCount(0);
+});
+
+/** A permission prompt of session `id` for `command`. */
+function prompt(id: string, command: string) {
+  const ev = JSON.parse(event(id, '04-permission.json'));
+  ev.tool_input.command = command;
+  return JSON.stringify(ev);
+}
+
+/** How many lines tall the text of a command block is drawn. */
+const linesDrawn = (pre: Locator) => pre.evaluate((e) => {
+  const s = getComputedStyle(e);
+  return (e.clientHeight - parseFloat(s.paddingTop) - parseFloat(s.paddingBottom)) / parseFloat(s.lineHeight);
+});
+
+test('a long run of spaces in a command takes room, so it does not read as two commands', async ({ page }) => {
+  await board(page);
+  // Spaces that take no room at a line's end would show "rm -rf ./build" and "~" as two lines.
+  const command = `rm -rf ./build${' '.repeat(200)}~`;
+  waitHook(ASKING, prompt(ASKING, command));
+  const row = section(page, 'Needs you').locator('.row');
+  await expect(row.locator('pre')).toBeVisible();
+  expect(await row.locator('pre').textContent()).toBe(command);
+  expect(await linesDrawn(row.locator('pre'))).toBeGreaterThan(2.5);
+  // The folder is a path: monospace, its spaces kept as they are.
+  const folder = row.getByText('~/dev/projects/app', { exact: true });
+  await expect(folder).toHaveCSS('font-family', /Mono/);
+  await expect(folder).toHaveCSS('white-space', 'break-spaces');
+  await row.getByRole('button', { name: /^Allow / }).click();
+  expect(await linesDrawn(page.getByRole('dialog').locator('pre'))).toBeGreaterThan(2.5);
+});
+
+test('a wrapped line of a command looks different from a new line', async ({ page }) => {
+  await board(page);
+  const lines = [`echo ${'long '.repeat(20)}end`, '', '\techo tabbed', 'echo \u05d0\u05d1\u05d2', ''];
+  waitHook(ASKING, prompt(ASKING, lines.join('\n')));
+  const pre = section(page, 'Needs you').locator('.row pre');
+  await expect(pre).toBeVisible();
+  expect(await pre.textContent()).toBe(lines.join('\n'));
+  const drawn = await pre.evaluate((e) => {
+    /** The boxes of characters from..to of a line, one per line it is drawn on. */
+    const boxes = (line: Element, from: number, to: number) => {
+      const r = document.createRange();
+      r.setStart(line.firstChild!, from); r.setEnd(line.firstChild!, to);
+      return [...r.getClientRects()].filter((b) => b.width > 0).map((b) => ({ x: b.x, y: b.y }));
+    };
+    const all = [...e.children];
+    const lh = parseFloat(getComputedStyle(e).lineHeight);
+    return {
+      heights: all.map((l) => l.getBoundingClientRect().height / lh),
+      wrapped: boxes(all[0], 0, all[0].textContent!.length - 1),
+      gaps: all.slice(1).map((l, i) => l.getBoundingClientRect().top - all[i].getBoundingClientRect().bottom),
+      afterTab: boxes(all[2], 1, 2)[0].x,
+      hebrew: [5, 6, 7].map((i) => boxes(all[3], i, i + 1)[0].x),
+    };
+  });
+  // One block for each line of the command, the empty ones as tall as the others.
+  expect(drawn.heights).toHaveLength(lines.length);
+  expect(drawn.heights[0]).toBeGreaterThan(1.5);
+  for (const h of drawn.heights.slice(1)) expect(h).toBeCloseTo(1, 1);
+  // Where a line goes on, it hangs: only a new line of the command starts at the left edge.
+  const [first, second] = [drawn.wrapped[0], drawn.wrapped.find((b) => b.y > drawn.wrapped[0].y + 1)!];
+  expect(second.x).toBeGreaterThan(first.x + 5);
+  expect(drawn.afterTab).toBeGreaterThan(first.x + 5);
+  // A new line that starts with spaces or a tab is as far in as a wrapped one: the space above it tells them apart.
+  for (const gap of drawn.gaps) expect(gap).toBeGreaterThanOrEqual(4);
+  // Right-to-left letters are drawn in the order they are stored.
+  expect(drawn.hebrew).toEqual([...drawn.hebrew].sort((a, b) => a - b));
+});
+
+/** Stops the page's clock, so a button that is not live yet stays so until the test lets time pass. */
+const freeze = (page: Page) => page.clock.pauseAt(Date.now() + 200);
+
+test('a row that slides under the thumb is not live at once', async ({ page }) => {
+  await page.clock.install();
+  await board(page);
+  const other = '44444444-4444-4444-8444-444444444444';
+  waitHook(ASKING, prompt(ASKING, 'echo one'));
+  const rows = section(page, 'Needs you').locator('.row');
+  await expect(rows).toHaveCount(1);
+  waitHook(other, prompt(other, 'echo two'));
+  await expect(rows).toHaveCount(2);
+  const deny = (n: number) => rows.nth(n).getByRole('button', { name: /^Deny / });
+  await expect(deny(0)).toBeEnabled();
+  await expect(deny(1)).toBeEnabled();
+  const below = await rows.nth(1).locator('pre').textContent();
+
+  await freeze(page);
+  await deny(0).click();
+  // The other one is now where the first was.
+  await expect(rows).toHaveCount(1);
+  await expect(rows.locator('pre')).toHaveText(below!);
+  await expect(deny(0)).toBeDisabled();
+  await expect(rows.getByRole('button', { name: /^Allow / })).toBeDisabled();
+  await page.clock.runFor(300);
+  await expect(deny(0)).toBeDisabled();
+  await page.clock.resume();
+  await expect(deny(0)).toBeEnabled();
+});
+
+test('buttons that move when the Host comes back are not live at once', async ({ page }) => {
+  await page.clock.install();
+  await board(page);
+  waitHook(ASKING);
+  const row = section(page, 'Needs you').locator('.row');
+  const deny = row.getByRole('button', { name: /^Deny / });
+  await expect(deny).toBeEnabled();
+
+  // The answer finds no Host: the banner shows, and leaves with the stream's next ping.
+  await page.route('**/api/sessions/answer', (route) => route.fulfill({ status: 503 }));
+  await freeze(page);
+  await deny.click();
+  await expect(row.getByRole('alert')).toHaveText("Can't reach the Host.");
+  await expect(page.getByText('Host unreachable')).toBeHidden();
+  await expect(deny).toBeDisabled();
+  await page.clock.resume();
+  await expect(deny).toBeEnabled();
+});
+
+test('the sheet\'s Allow is not live as it opens, so a double tap does not allow', async ({ page }) => {
+  await page.clock.install();
+  await board(page);
+  const asked = waitHook(ASKING);
+  const open = section(page, 'Needs you').locator('.row').getByRole('button', { name: /^Allow / });
+  await expect(open).toBeEnabled();
+  const sheet = page.getByRole('dialog', { name: 'Allow this command?' });
+  const allow = sheet.getByRole('button', { name: 'Allow', exact: true });
+
+  await freeze(page);
+  await open.click();
+  await expect(allow).toBeDisabled();
+  await page.clock.resume();
+  await expect(allow).toBeEnabled();
+
+  // Opened again, it waits again.
+  await sheet.getByRole('button', { name: 'Close' }).click();
+  await expect(sheet).toBeHidden();
+  await freeze(page);
+  await open.click();
+  await page.clock.runFor(100); // the sheet comes back in an effect, which waits for a frame
+  await expect(allow).toBeDisabled();
+  await page.clock.resume();
+  await expect(allow).toBeEnabled();
+  expect(asked.proc.exitCode).toBeNull();
+});
+
+test('on a row that opens a Terminal screen, the reason an answer was refused is not inside its button', async ({ page }) => {
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  await page.getByRole('button', { name: /^app/ }).click();
+  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('dialog', { name: 'New Claude session' }).getByRole('button', { name: 'Start' }).click();
+  await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+  const { sessions } = await (await page.request.get(`${c.url}/api/sessions`)).json();
+  await tab(page, 'Sessions').click();
+  waitHook(sessions[0].id);
+  const row = section(page, 'Needs you').locator('.row');
+  await page.route('**/api/sessions/answer', (route) => route.fulfill({ status: 409, json: { error: GONE } }));
+  await row.getByRole('button', { name: /^Deny / }).click();
+
+  const reason = row.getByRole('alert');
+  await expect(reason).toHaveText(GONE);
+  await expect(row.locator('button [role="alert"]')).toHaveCount(0);
+  // In line with the command.
+  expect((await reason.boundingBox())!.x).toBeCloseTo((await row.locator('pre').boundingBox())!.x, 0);
+  // A tap on it opens nothing.
+  await reason.click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions');
+});
+
+test('a refusal that arrives when another prompt waits is not kept', async ({ page }) => {
+  await board(page);
+  const first = waitHook(ASKING);
+  let send = () => {};
+  const held = new Promise<void>((ok) => { send = ok; });
+  await page.route('**/api/sessions/answer', async (route) => { await held; await route.continue(); });
+  const row = section(page, 'Needs you').locator('.row');
+  await row.getByRole('button', { name: /^Deny / }).click();
+  hook(ASKING, '07-stop.json');
+  expect(await first.out).toBe('');
+  await expect(section(page, 'Done').locator('.row')).toHaveCount(1);
+  waitHook(ASKING, prompt(ASKING, 'echo second'));
+  await expect(row.locator('pre')).toHaveText('echo second');
+  const refused = page.waitForResponse('**/api/sessions/answer');
+  send();
+  expect((await refused).status()).toBe(409);
+  await expect(row.getByRole('button', { name: /^Deny / })).toBeEnabled();
+
+  // The second prompt goes too: nothing about the first one's answer comes back.
+  hook(ASKING, '07-stop.json');
+  const done = section(page, 'Done').locator('.row');
+  await expect(done).toHaveCount(1);
+  await expect(done.getByRole('alert')).toHaveCount(0);
 });
 
 // ---- past sessions and Resume --------------------------------------------------------------------

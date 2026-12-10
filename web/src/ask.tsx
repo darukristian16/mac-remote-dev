@@ -8,7 +8,7 @@ import { Sheet, useResetOnReopen } from './ui/Sheet';
 import { useHostReachable } from './ui/UnreachableBanner';
 import { post } from './api';
 import { closeSheet, openSheet } from './nav';
-import { reasonOf, sessionList, type Session } from './sessions';
+import { layoutMoved, reasonOf, sessionList, type Session } from './sessions';
 import { Store, useStore } from './store';
 
 /** A permission prompt the owner can answer; its id is new for every prompt. */
@@ -16,8 +16,22 @@ export interface Ask { id: string; command: string; folder: string }
 type Decision = 'allow' | 'deny';
 
 const GONE = 'That prompt was already answered or timed out.';
-/** How long new buttons stay disabled, so a row that moves under the thumb is not answered by accident. */
+/** How long a button that just appeared or moved stays disabled, so a tap meant for another does not reach it. */
 const SETTLE_MS = 500;
+
+/** False for SETTLE_MS from the first render, and again from the render in which key changes. */
+function useSettled(key: string): boolean {
+  // Counted, not compared: a key that comes back (a sheet closed and opened again) is new too.
+  const turn = useRef({ key, n: 0 });
+  if (turn.current.key !== key) turn.current = { key, n: turn.current.n + 1 };
+  const { n } = turn.current;
+  const [settled, setSettled] = useState(-1);
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(n), SETTLE_MS);
+    return () => clearTimeout(t);
+  }, [n]);
+  return settled === n;
+}
 
 /** The answer on its way, or why it was refused: of the prompt `ask`. */
 interface Sending { ask: string; busy?: Decision; err?: string }
@@ -45,7 +59,9 @@ export function useAnswer(sessionId: string): Answer {
       keep(sessionId);
       return true;
     } catch (e) {
-      keep(sessionId, { ask, err: reasonOf(e) });
+      // If the session already waits on another prompt, why this one was refused no longer matters.
+      const waits = sessionList.value?.find((s) => s.id === sessionId)?.ask?.id;
+      keep(sessionId, waits && waits !== ask ? undefined : { ask, err: reasonOf(e) });
       return false;
     }
   };
@@ -53,12 +69,18 @@ export function useAnswer(sessionId: string): Answer {
   return { ...s, run, clear };
 }
 
-/** Where the command would run, and the whole command: what the owner is asked to approve. */
+/**
+ * Where the command would run, and the whole command: what the owner is asked to approve. Each line
+ * of the command is a block of its own, so a line that wraps (it hangs) is told from a new one.
+ */
 function Command({ ask }: { ask: Ask }) {
+  const lines = ask.command.split('\n');
   return (
     <div class="ask-what">
       <p class="meta">Asks to run in <span class="ask-folder">{ask.folder}</span>:</p>
-      <pre class="cmd">{ask.command}</pre>
+      <pre class="cmd">
+        {lines.map((line, i) => <span class="cmd-line" key={i}>{i < lines.length - 1 ? `${line}\n` : line}</span>)}
+      </pre>
     </div>
   );
 }
@@ -67,14 +89,12 @@ function Command({ ask }: { ask: Ask }) {
 export function AskBlock({ x, title, answer }: { x: Session & { ask: Ask }; title: string; answer: Answer }) {
   const online = useHostReachable();
   const id = x.ask.id;
-  const [settled, setSettled] = useState('');
+  const settled = useSettled(`${id} ${useStore(layoutMoved)}`);
   useEffect(() => {
     // A new prompt: the reason an earlier one was refused no longer applies.
     if (answer.ask !== id) answer.clear();
-    const t = setTimeout(() => setSettled(id), SETTLE_MS);
-    return () => clearTimeout(t);
   }, [id]);
-  const off = !online || !!answer.busy || settled !== id;
+  const off = !online || !!answer.busy || !settled;
   const button = (decision: Decision, word: string, doing: string, onClick: () => void) => {
     const busy = answer.busy === decision;
     return (
@@ -111,6 +131,8 @@ export function AllowSheet({ open, id, ask }: { open: boolean; id: string; ask: 
   // Set from the tap on: our own answer takes the prompt off the list, which is not "gone".
   const [sent, setSent] = useState(false);
   useResetOnReopen(open, () => { setSent(false); answer.clear(); });
+  // A second tap of a double tap on the row's Allow lands on a button that is not live yet.
+  const settled = useSettled(`${open} ${ask}`);
 
   const onAllow = async () => {
     setSent(true);
@@ -124,7 +146,7 @@ export function AllowSheet({ open, id, ask }: { open: boolean; id: string; ask: 
       {shown && <Command ask={shown} />}
       {reason && <FieldError reason={reason} />}
       <button type="button" class="btn btn-primary btn-block" onClick={() => void onAllow()}
-        disabled={!online || busy || !waiting} aria-busy={busy}>
+        disabled={!online || busy || !waiting || !settled} aria-busy={busy}>
         {busy ? <><span class="spin" aria-hidden="true" /><span class="sr">Allowing</span></> : 'Allow'}
       </button>
     </Sheet>

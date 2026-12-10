@@ -47,6 +47,29 @@ interface SessionList { sessions: Session[]; session?: Session }
 export const sessionList = new Store<Session[] | null>(null);
 const loadError = new Store<string>('');
 
+/** Newest first: the order of the rows in a group of the board. */
+const newest = (a: Session, b: Session) => Date.parse(b.changed) - Date.parse(a.changed);
+
+/**
+ * Counts the times answer buttons may have moved under the thumb: the rows under Needs you changed
+ * or changed places, or the unreachable banner left when the Host came back. Subscribed here, before
+ * any screen, so the render that moves a button is also the one that disables it.
+ */
+export const layoutMoved = new Store(0);
+const moved = () => layoutMoved.update((n) => n + 1);
+let asking = '';
+sessionList.subscribe((list) => {
+  const rows = (list ?? []).filter((x) => x.status === 'needs_you');
+  // In the Host's order (a Project's screen) and in the board's.
+  const now = [rows, [...rows].sort(newest)].map((l) => l.map((x) => `${x.id} ${x.ask?.id ?? ''}`).join()).join(';');
+  if (now !== asking) { asking = now; moved(); }
+});
+let was = link.value;
+link.subscribe((l) => {
+  if (l === 'online' && was !== 'online') moved();
+  was = l;
+});
+
 async function loadSessions() {
   try {
     sessionList.set((await get<SessionList>('/api/sessions')).sessions);
@@ -121,7 +144,7 @@ function SessionRow({ x, title }: { x: Session; title: string }) {
   const resumable = x.status === 'ended' && !!projectOf(x);
   const r = useResume(x.project, x.id);
   const answer = useAnswer(x.id);
-  const asking = x.ask ? { ...x, ask: x.ask } : undefined;
+  const waits = x.ask ? { ...x, ask: x.ask } : undefined;
   // Inside a button (a row that opens) the text is phrasing content; otherwise a div, as on Hidden projects.
   const Text = opens(x) ? 'span' : 'div';
   const st = STATUS[x.status] ?? STATUS.done;
@@ -140,7 +163,6 @@ function SessionRow({ x, title }: { x: Session; title: string }) {
         {x.detail && !x.ask && <span class="row-meta ellip">{x.detail}</span>}
         {x.status === 'needs_you' && !x.owned && !x.ask && <span class="row-meta">Answer in the terminal on the Host.</span>}
         {r.err && <FieldError reason={r.err} />}
-        {answer.err && (!x.ask || x.ask.id === answer.ask) && <FieldError reason={answer.err} />}
       </Text>
     </>
   );
@@ -158,7 +180,9 @@ function SessionRow({ x, title }: { x: Session; title: string }) {
         </span>
       )}
       {resumable && <span class="row-trail"><ResumeButton r={r} title={title} online={online} /></span>}
-      {asking && <AskBlock x={asking} title={title} answer={answer} />}
+      {/* Not in the row's text, which is a button on a row that opens. */}
+      {answer.err && (!x.ask || x.ask.id === answer.ask) && <div class="ask-err"><FieldError reason={answer.err} /></div>}
+      {waits && <AskBlock x={waits} title={title} answer={answer} />}
     </div>
   );
 }
@@ -300,7 +324,6 @@ export function SessionsBoard() {
       </Page>
     );
   }
-  const newest = (a: Session, b: Session) => Date.parse(b.changed) - Date.parse(a.changed);
   return (
     <Page bar={bar}>
       {GROUPS.map((g) => {

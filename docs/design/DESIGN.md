@@ -64,9 +64,10 @@ Four statuses, each a shape, a colour and a word. Shapes are a small **custom SV
 
 A Claude session waiting to run a command shows it under its row, in line with the row's text, on the board and on its Project's screen.
 
-- "Asks to run in `<folder>`:", then the **whole command** in a monospace block on `--surface-2`: wrapped, never cut, and drawn strictly left to right so right-to-left letters cannot reorder it. Claude's description of it is not shown.
+- "Asks to run in `<folder>`:" (the folder in monospace, as paths are), then the **whole command** in a monospace block on `--surface-2`: wrapped, never cut, and drawn strictly left to right so right-to-left letters cannot reorder it. Claude's description of it is not shown.
+- **What is drawn is what runs.** Every space takes room, in the command and the folder, so a long run of spaces cannot push the rest out of sight as if it were another line. Each line of the command starts at the block's edge, with a small space above it; where a line is too long and wraps, it continues directly below, indented by two characters. The space is what still tells the two apart when a line itself starts with spaces or a tab.
 - **Deny** and **Allow**, right-aligned, both secondary buttons. Deny is one tap; Allow opens a sheet ("Allow this command?") that shows the folder and command again above one primary **Allow**.
-- Both are disabled for half a second after they appear, and while the Host is unreachable. The tapped one shows a spinner.
+- Both are disabled for half a second after they appear or may have moved (the rows under Needs you changed, or the unreachable banner left), and while the Host is unreachable. The sheet's Allow waits the same half second when it opens. The tapped one shows a spinner.
 - A refused answer says why under the row. A session that needs you but cannot be answered here (and has no Terminal screen) says "Answer in the terminal on the Host."
 
 ## Type
