@@ -439,6 +439,9 @@ func (s *Supervisor) start(ctx context.Context, x Session, dir, args string, siz
 		s.socket = sock
 	}
 	ended := s.others[id] // a resumed session's Ended row, back if the resume fails
+	if ended != nil {
+		releaseAll(ended.t) // the row it waits on goes away
+	}
 	delete(s.others, id)
 	s.changed = true
 	changed := s.takeChanged()

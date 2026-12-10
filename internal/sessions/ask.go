@@ -146,7 +146,7 @@ func (s *Supervisor) prompt(ev HookEvent) (*waiting, error) {
 
 // folder is cwd as the board shows it, or false if it could not be shown as it is.
 func (s *Supervisor) folder(cwd string) (string, bool) {
-	if cwd == "" || strings.ContainsFunc(cwd, func(r rune) bool { return !visible(r) }) {
+	if cwd == "" || strings.ContainsFunc(cwd, func(r rune) bool { return !visible(r) }) || stackedMarks(cwd) {
 		return "", false
 	}
 	if home := strings.TrimSuffix(s.o.Home, "/"); home != "" {
@@ -246,7 +246,7 @@ const (
 
 // showable returns the command to put on the board, or false if the owner could not see all of it:
 // only a Bash call with nothing in its input that changes what the command may do, short enough to
-// show whole, and without characters that hide or reorder text.
+// show whole, and without characters that hide, reorder or paint over text.
 func showable(tool string, input json.RawMessage) (string, bool) {
 	if tool != "Bash" {
 		return "", false
@@ -275,7 +275,26 @@ func showable(tool string, input json.RawMessage) (string, bool) {
 			return "", false
 		}
 	}
+	if stackedMarks(command) {
+		return "", false
+	}
 	return command, true
+}
+
+// stackedMarks reports whether s has combining marks that could paint over the text around them:
+// one that is not on a letter, or more than two in a row.
+func stackedMarks(s string) bool {
+	marks, onLetter := 0, false
+	for _, r := range s {
+		if !unicode.In(r, unicode.Mn, unicode.Me) {
+			marks, onLetter = 0, unicode.IsLetter(r)
+			continue
+		}
+		if marks++; !onLetter || marks > 2 {
+			return true
+		}
+	}
+	return false
 }
 
 // visible reports whether r shows on screen as itself. Not U+2800, the Braille pattern with no dots,

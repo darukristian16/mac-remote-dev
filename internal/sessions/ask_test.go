@@ -53,6 +53,13 @@ func TestShowable(t *testing.T) {
 		{"braille blank", "Bash", bashInput("a\u2800b"), false},
 		{"replacement character", "Bash", bashInput("a\ufffdb"), false},
 		{"lone surrogate", "Bash", `{"command":"a\ud800b"}`, false},
+		{"one combining mark", "Bash", bashInput("cafe\u0301"), true},
+		{"two combining marks", "Bash", bashInput("e\u0323\u0302"), true},
+		{"combining mark at the start", "Bash", bashInput("\u0301ls"), false},
+		{"combining mark after a space", "Bash", bashInput("ls \u0301"), false},
+		{"combining mark after a newline", "Bash", bashInput("ls\n\u0301"), false},
+		{"enclosing mark after a space", "Bash", bashInput("ls \u20dd"), false},
+		{"three combining marks", "Bash", bashInput("e\u0301\u0301\u0301"), false},
 		{"another tool", "Edit", `{"file_path":"a"}`, false},
 		{"another tool with a command", "Edit", `{"command":"ls"}`, false},
 	} {
@@ -506,12 +513,13 @@ func TestAdoptingASessionDropsItsPrompt(t *testing.T) {
 func TestHoldDoesNotWaitForASubagentOrAnUnshowableCommand(t *testing.T) {
 	ls := map[string]any{"command": "ls"}
 	for name, raw := range map[string][]byte{
-		"subagent":           event("PermissionRequest", map[string]any{"agent_id": "a1", "tool_name": "Bash", "tool_input": ls}),
-		"unshowable command": event("PermissionRequest", map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "a\rb"}}),
-		"another tool":       event("PermissionRequest", map[string]any{"tool_name": "Edit", "tool_input": map[string]any{"file_path": "a"}}),
-		"unprintable folder": event("PermissionRequest", map[string]any{"cwd": askHome + "/a\u202eb", "tool_name": "Bash", "tool_input": ls}),
-		"folder with a line": event("PermissionRequest", map[string]any{"cwd": askHome + "/a\nb", "tool_name": "Bash", "tool_input": ls}),
-		"no folder":          event("PermissionRequest", map[string]any{"cwd": "", "tool_name": "Bash", "tool_input": ls}),
+		"subagent":                    event("PermissionRequest", map[string]any{"agent_id": "a1", "tool_name": "Bash", "tool_input": ls}),
+		"unshowable command":          event("PermissionRequest", map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "a\rb"}}),
+		"another tool":                event("PermissionRequest", map[string]any{"tool_name": "Edit", "tool_input": map[string]any{"file_path": "a"}}),
+		"stacked marks in the folder": event("PermissionRequest", map[string]any{"cwd": askHome + "/a/\u0301b", "tool_name": "Bash", "tool_input": ls}),
+		"unprintable folder":          event("PermissionRequest", map[string]any{"cwd": askHome + "/a\u202eb", "tool_name": "Bash", "tool_input": ls}),
+		"folder with a line":          event("PermissionRequest", map[string]any{"cwd": askHome + "/a\nb", "tool_name": "Bash", "tool_input": ls}),
+		"no folder":                   event("PermissionRequest", map[string]any{"cwd": "", "tool_name": "Bash", "tool_input": ls}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _ := newAskSupervisor(t, Options{})

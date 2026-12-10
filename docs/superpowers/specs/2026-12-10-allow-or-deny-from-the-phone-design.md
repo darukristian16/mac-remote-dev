@@ -54,7 +54,13 @@ Two cases where waiting would break "the terminal keeps asking":
 - **Background subagents** (two at once): the terminal shows **no prompt** while the hooks wait. It appears as soon as the hooks give up. The hook's input carries `agent_id`; the main session's does not.
 - **`claude -p`**: the hook runs and the whole run stalls until it gives up, with no prompt anywhere. The hook's environment has `CLAUDE_CODE_SESSION_ATTENDED=0` (`CLAUDE_CODE_ENTRYPOINT=sdk-cli`); in a terminal it is `1` (`cli`).
 
-Not measured: foreground subagents (treated like background ones).
+Measured on 2026-12-11:
+
+- A subagent asked to run in the foreground also carried `agent_id` (claude 2.1.341 ran it as a background agent anyway).
+- A `claude -p` started with `CLAUDE_CODE_SESSION_ATTENDED=1` and `CLAUDE_CODE_ENTRYPOINT=cli` already in its environment still gave its hook `0` / `sdk-cli`.
+- The `permission_prompt` `Notification` fires about 6 s into the wait, while the hook still waits.
+
+Not measured: the VS Code extension and the Desktop app.
 
 ## What the owner sees
 
@@ -92,6 +98,7 @@ The row looks as it does today. A session the Console started opens its Terminal
 - The tool is not `Bash`. *(My call: for an edit or a write, the whole change cannot be shown in a row.)*
 - The command is longer than 600 characters or 12 lines. *(My call.)*
 - The command contains control or invisible characters other than newline and tab, so what is shown could differ from what runs. *(My call.)*
+- The command or the folder has stacked combining marks (one that is not on a letter, or more than two in a row), which can paint over the line above.
 - The input has fields other than `command`, `description`, `timeout` and `run_in_background` (for example one that turns the sandbox off). *(My call.)*
 
 ## How it works
