@@ -50,6 +50,9 @@ func TestShowable(t *testing.T) {
 		{"no-break space", "Bash", bashInput("a b"), false},
 		{"Hangul filler", "Bash", bashInput("aㅤb"), false},
 		{"variation selector", "Bash", bashInput("a️b"), false},
+		{"braille blank", "Bash", bashInput("a\u2800b"), false},
+		{"replacement character", "Bash", bashInput("a\ufffdb"), false},
+		{"lone surrogate", "Bash", `{"command":"a\ud800b"}`, false},
 		{"another tool", "Edit", `{"file_path":"a"}`, false},
 		{"another tool with a command", "Edit", `{"command":"ls"}`, false},
 	} {
@@ -402,6 +405,31 @@ func TestHoldGivesUp(t *testing.T) {
 	})
 }
 
+// The row then shows another prompt, so it has changed.
+func TestGivingUpOnOnePromptOfTwoChangesTheRow(t *testing.T) {
+	s, c := newAskSupervisor(t, Options{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first := make(chan Decision, 1)
+	go func() {
+		d, _ := s.Hold(ctx, "", "", bash("PermissionRequest", "one", ""))
+		first <- d
+	}()
+	for deadline := time.Now().Add(2 * time.Second); waitingCount(s) != 1; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("not held")
+		}
+	}
+	hold(t, s, event("PermissionRequest", map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "two", "description": "The second"}}), 2)
+	c.add(time.Minute)
+	cancel()
+	released(t, first, "")
+	x := board(t, s, fixtureID)
+	if x.Detail != "Asks to use Bash: The second" || !x.Changed.Equal(c.now()) {
+		t.Fatalf("got %q changed %v, want changed %v", x.Detail, x.Changed, c.now())
+	}
+}
+
 func TestTheDefaultWaitIsShorterThanTheHooks(t *testing.T) {
 	if got := New(Options{}).o.AskWait; got != 590*time.Second {
 		t.Fatalf("AskWait = %v", got)
@@ -520,24 +548,36 @@ func TestHoldDoesNotWaitForOtherEvents(t *testing.T) {
 }
 
 func TestPromptsAreNotSaved(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "sessions.json")
-	saved := make(chan struct{}, 10)
-	// OnChange runs after the board file is written.
-	s, _ := newAskSupervisor(t, Options{Board: file, OnChange: func() { saved <- struct{}{} }})
-	held(t, s, bash("PermissionRequest", "touch very-secret", ""))
-	select {
-	case <-saved:
-	case <-time.After(time.Second):
-		t.Fatal("not saved")
-	}
-	b, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), fixtureID) || strings.Contains(string(b), "very-secret") || strings.Contains(string(b), `"ask"`) {
-		t.Fatalf("board file: %s", b)
-	}
-	if board(t, s, fixtureID).Ask == nil {
-		t.Fatal("saving took the prompt off the board")
+	for name, input := range map[string]map[string]any{
+		"with a description": {"command": "touch very-secret", "description": "Do a thing"},
+		// The session's line then names the command itself.
+		"without one": {"command": "touch very-secret"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "sessions.json")
+			saved := make(chan struct{}, 10)
+			// OnChange runs after the board file is written.
+			s, _ := newAskSupervisor(t, Options{Board: file, OnChange: func() { saved <- struct{}{} }})
+			held(t, s, event("PermissionRequest", map[string]any{"tool_name": "Bash", "tool_input": input}))
+			select {
+			case <-saved:
+			case <-time.After(time.Second):
+				t.Fatal("not saved")
+			}
+			b, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(b), fixtureID) || strings.Contains(string(b), "very-secret") || strings.Contains(string(b), `"ask"`) {
+				t.Fatalf("board file: %s", b)
+			}
+			if !strings.Contains(string(b), `"detail":"Asks to use Bash`) {
+				t.Fatalf("board file: %s", b)
+			}
+			// Only the file is changed, not the board.
+			if x := board(t, s, fixtureID); x.Ask == nil || x.Detail == "Asks to use Bash" {
+				t.Fatalf("saving changed the board: %+v", x)
+			}
+		})
 	}
 }

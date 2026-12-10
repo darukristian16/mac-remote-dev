@@ -70,10 +70,15 @@ func (s *Supervisor) Hold(ctx context.Context, pane, tmux string, raw []byte) (D
 	case <-ctx.Done():
 	case <-timeout.C:
 	}
+	now := s.o.Now()
 	s.mu.Lock()
+	shown := oldest(t)
 	gaveUp := release(t, w, "")
 	if gaveUp {
 		showOldest(t)
+		if next := oldest(t); next != nil && next != shown {
+			t.changed = now // the row shows another prompt
+		}
 	}
 	s.mu.Unlock()
 	if gaveUp {
@@ -273,7 +278,9 @@ func showable(tool string, input json.RawMessage) (string, bool) {
 	return command, true
 }
 
-// visible reports whether r shows on screen as itself.
+// visible reports whether r shows on screen as itself. Not U+2800, the Braille pattern with no dots,
+// which looks like a space; nor U+FFFD, which stands in for bytes that could not be read.
 func visible(r rune) bool {
-	return unicode.IsPrint(r) && !unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+	return r != '\u2800' && r != utf8.RuneError && unicode.IsPrint(r) &&
+		!unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
