@@ -75,10 +75,11 @@ Needs you
 ```
 
 - The command is shown in a monospace block, wrapped, never cut. Claude's `description` of it is not shown in its place: the owner approves the command itself.
+- It wraps as in a terminal, so what is drawn cannot be mistaken for another command: every space takes a cell, a line breaks only when full (in the middle of a word if need be), a wrapped line continues with a hanging indent, and a real new line has a gap above it. The folder breaks the same way, with every space shown.
 - The folder the command runs in (the hook's `cwd`, with the home folder written `~`) is shown whole, wrapped. *(My call: the same command means different things in different folders.)* The confirm sheet shows it too.
 - **Deny** is one tap.
 - **Allow** opens a confirm sheet that shows the command again with an **Allow** button. *(Owner's decision.)*
-- The buttons are disabled while the Host is unreachable, and for the first half second after they appear, so a row that moves under the thumb is not answered by accident.
+- The buttons are disabled while the Host is unreachable, and for half a second after they appear or may have moved, so a row that moves under the thumb is not answered by accident. The sheet's **Allow** waits the same half second.
 - After a tap the buttons show a spinner until the Console replies. The session then moves to **Working** with the line "Sent Allow from the Console" or "Sent Deny from the Console", and follows the hooks from there. It says "sent" because a terminal answer may have got there first. *(My call.)*
 - If the prompt is already gone: "That prompt was already answered or timed out."
 - The same row appears on the Project screen.
@@ -115,7 +116,7 @@ The row looks as it does today. A session the Console started opens its Terminal
 - The session in the API gains `ask: {id, command, folder}`. With several waiting, the oldest is shown, then the next.
 - While a prompt is held, the session stays under **Needs you**, whatever other events arrive.
 - `POST /api/sessions/answer` with `{id, ask, decision}` releases that one held request. If that `ask` id is no longer waiting: 409. The id ties a tap to one prompt.
-- Waiting prompts live in memory only. They are never written to `sessions.json`, so no command is stored and no dead button comes back after a restart.
+- Waiting prompts live in memory only. Neither they nor the session's line while one waits are written to `sessions.json` (the line is saved as "Asks to use Bash"), so no dead button comes back after a restart. This does not keep every command off disk: the board's ordinary one-line tool descriptions, which contain the command when Claude gives no description, are saved as before, including a prompt's line once it is no longer held.
 
 ### When a waiting prompt is dropped
 
