@@ -97,6 +97,27 @@ func (a *Agent) until(ctx context.Context, ok func() bool) bool {
 	}
 }
 
+// Disabled reports whether the agent is disabled: launchd will not load it, also after a reboot.
+func (a *Agent) Disabled(ctx context.Context) (bool, error) {
+	res, err := a.Programs.Run(ctx, "", hostprog.Launchctl, "print-disabled", a.domain())
+	if err != nil {
+		return false, err
+	}
+	if res.ExitCode != 0 {
+		return false, fmt.Errorf("launchctl print-disabled: %s", strings.TrimSpace(string(res.Stderr)))
+	}
+	return strings.Contains(string(res.Stdout), `"`+a.Label+`" => disabled`), nil
+}
+
+// SetDisabled disables or enables the agent. It does not stop or start it.
+func (a *Agent) SetDisabled(ctx context.Context, disabled bool) error {
+	verb := "enable"
+	if disabled {
+		verb = "disable"
+	}
+	return a.launchctl(ctx, verb, a.service())
+}
+
 // Off turns the Console off. It disables the agent first, which leaves a running Console alone and
 // keeps launchd from loading it again; then has the Console end what it started; then unloads it.
 // If the sessions cannot be ended, the Console is left on.

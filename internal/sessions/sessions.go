@@ -124,6 +124,7 @@ type Supervisor struct {
 	socket   string            // the tmux server's socket path, as tmux reports it
 	saveMu   sync.Mutex        // one board file write at a time
 	off      bool              // Shutdown has begun: no new sessions
+	url      string            // the Console's address on the tailnet (SetURL)
 }
 
 // New returns a Supervisor. Call Run to watch the sessions.

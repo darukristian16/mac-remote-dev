@@ -6,14 +6,14 @@
 
 **Status:** ready-for-agent
 
-- [ ] The menu shows On/Off, a usage line (memory, Claude sessions, dev servers, Previews), Turn Console Off/On, Open Console, Start at login, Quit menu bar item
-- [ ] Turning off asks once when something is running and lists what will stop, naming the Claude sessions that will end
+- [x] The menu shows On/Off, a usage line (memory, Claude sessions, dev servers, Previews), Turn Console Off/On, Open Console, Start at login, Quit menu bar item
+- [x] Turning off asks once when something is running and lists what will stop, naming the Claude sessions that will end
 - [ ] Turn off: the Console shuts down cleanly, stopping only what it started; Docker containers, foreign tmux sessions and Claude sessions started in Ghostty or Termius are untouched; the agent stays unloaded after a reboot
 - [x] Turn on: the Console starts; the sessions it ended show as Ended with Resume (once 22 exists)
 - [x] The Console's local status for the menu is reachable only from the Host, not over the tailnet
-- [ ] The setup script (02) installs the second launchd agent
-- [ ] API-seam tests with fake `launchctl` and `tmux` cover off, on, persistence and leaving foreign tmux sessions alone; the native menu is checked by hand
+- [x] The setup script (02) installs the second launchd agent
+- [x] API-seam tests with fake `launchctl` and `tmux` cover off, on, persistence and leaving foreign tmux sessions alone; the native menu is checked by hand
 
-Progress (2026-12-10): off and on work from the command line (`console off|on|status`, PR #20), checked on the Host and Phone except staying off after a reboot. The menu, its confirmation and the second agent are still to do.
+Progress (2026-12-10): built in PRs #20 (off and on) and #21 (menu bar item), checked on the Host and Phone. Left: seeing that it stays off after a reboot, the one thing keeping the third box open.
 
 Spec: `.scratch/console/SPEC.md`.

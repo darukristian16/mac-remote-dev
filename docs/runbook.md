@@ -96,7 +96,7 @@ The alternative is to tag the node (tagged nodes do not expire). That needs a `t
 
 ## 5. Access rule
 
-Only the Laptop and the Phone may reach `console` and the Host. That includes the Host's own ports (SSH, Screen Sharing, mosh, and the Previews that `tailscale serve` publishes on the Host's node). The Host may reach the Laptop, the Phone and itself, but not `console`. The Console has its own allow-list (`--allow`) as a second check.
+Only the Laptop and the Phone may reach `console` and the Host. That includes the Host's own ports (SSH, Screen Sharing, mosh, and the Previews that `tailscale serve` publishes on the Host's node). The Host may reach the Laptop, the Phone, itself, and `console`'s web port only, for **Open Console** in the menu bar. The Console has its own allow-list (`--allow`) as a second check, which therefore names the Host too: `scripts/setup-host.sh --allow my-laptop,my-phone,my-mac-mini`.
 
 In the admin console > Access controls, with your devices' tailnet IPs:
 
@@ -110,19 +110,22 @@ In the admin console > Access controls, with your devices' tailnet IPs:
   },
   "grants": [
     { "src": ["laptop", "phone"], "dst": ["*"], "ip": ["*"] },
-    { "src": ["mac-mini"], "dst": ["laptop", "phone", "mac-mini"], "ip": ["*"] }
+    { "src": ["mac-mini"], "dst": ["laptop", "phone", "mac-mini"], "ip": ["*"] },
+    { "src": ["mac-mini"], "dst": ["console"], "ip": ["tcp:443"] }
   ],
   "tests": [
     { "src": "laptop", "accept": ["console:443", "mac-mini:22", "mac-mini:5900"] },
     { "src": "phone",  "accept": ["console:443", "mac-mini:22"] },
-    { "src": "mac-mini", "deny": ["console:443"] }
+    { "src": "mac-mini", "accept": ["console:443"] }
   ]
 }
 ```
 
 `"ip": ["*"]` also covers mosh, which uses UDP ports 60000 to 61000 on the Host. The `tests` run when you save, so a policy that breaks access is refused. If `console` gets a new IP (section 3), update `hosts`.
 
-Check from the Host that `console` does not answer it: `curl -m 5 https://console.tail1234.ts.net` must time out.
+On the Host, Chrome also needs **Use secure DNS** off (`chrome://settings/security`), as on the Phone: with it on, it cannot find `console` (`DNS_PROBE_FINISHED_NXDOMAIN`) although the rest of macOS can.
+
+Check from the Host: `curl -m 5 -o /dev/null -w "%{http_code}\n" https://console.tail1234.ts.net` prints `200`.
 
 ## 6. HTTPS certificates and Serve
 
@@ -174,7 +177,13 @@ The Console runs each Claude session as the real `claude` in a tmux session of i
 
 ### Turning the Console off and on
 
-In a terminal on the Host that is not one of the Console's own sessions (Ghostty, or Termius; `off` refuses to run inside one):
+The setup script puts a pilot-light icon in the Host's menu bar: a filled centre means on, a hollow one off. Its menu shows what the Console is using, turns it off (asking first, naming the Claude sessions that will end) or on, and opens it in the Host's browser.
+
+- **Start at login** unticked: the icon does not come back at the next login. The Console is not affected.
+- **Quit menu bar item** leaves the Console as it is. To get the icon back: `launchctl kickstart gui/$(id -u)/io.github.darukristian16.console.menu`.
+- Its log is `~/Library/Logs/Console/menubar.log`.
+
+The same from a terminal: in one on the Host that is not one of the Console's own sessions (Ghostty, or Termius; `off` refuses to run inside one):
 
 ```sh
 CONSOLE="$HOME/Library/Application Support/Console/bin/console"
@@ -241,3 +250,4 @@ Record the date and the result each time.
 | 2026-12-09 | Sessions start at the Phone's size (issue 25) | after one Terminal screen had been opened on the Phone, a new session and a resumed one each showed Claude's banner once in Scrollback (before: twice, from the 120×40 start). The first start on a device still starts at 120×40 |
 | 2026-12-10 | Pinned projects on the Phone (issue 05) | passed: a pinned Project listed under Pinned projects with its unpin button and session count, the rest under Other projects |
 | 2026-12-10 | Console off and on (issue 06, first part) | in Ghostty on the Host: `status` said On, 524 MB, 1 Claude session; `off` left no Console process, the session Ended and the owner's `main` tmux session running, and a Claude session started in Ghostty carried on; `on` brought it back, and on the Phone the ended session was under Past sessions and Resume reopened its conversation. Not checked: that it stays off after a reboot |
+| 2026-12-10 | Menu bar item (issue 06) | the setup script installed it and the Console's session survived; the menu showed On, 118 MB, 1 Claude session; Turn Console Off asked, naming the session; off showed Off, Nothing running, the hollow icon and Open Console greyed; on again from the menu. Open Console first failed: the access rule still denied the Host, and Chrome with Secure DNS did not find the name; with both changed the page opened on the Host. Not tried by hand: Start at login, Quit menu bar item |
