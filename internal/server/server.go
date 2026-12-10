@@ -102,6 +102,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /api/sessions", s.listSessions)
 	mux.HandleFunc("POST /api/sessions", s.startSession)
 	mux.HandleFunc("POST /api/sessions/end", s.endSession)
+	mux.HandleFunc("POST /api/sessions/answer", s.answerSession)
 	mux.HandleFunc("POST /api/sessions/resume", s.resumeSession)
 	mux.HandleFunc("GET /api/projects/past", s.pastSessions)
 	mux.HandleFunc("GET /api/sessions/{id}/terminal", s.sessionTerminal)
@@ -370,6 +371,33 @@ func (s *srv) endSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.cfg.Sessions.End(r.Context(), body.ID); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "The Claude session could not be ended. "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, SessionList{Sessions: s.cfg.Sessions.List()})
+}
+
+// answerSession reads {"id": "...", "ask": "...", "decision": "allow"|"deny"} and gives that answer to
+// the permission prompt ask of session id, if it is still waiting.
+func (s *srv) answerSession(w http.ResponseWriter, r *http.Request) {
+	if !s.sessionsReady(w) {
+		return
+	}
+	var body struct {
+		ID       string            `json:"id"`
+		Ask      string            `json:"ask"`
+		Decision sessions.Decision `json:"decision"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "The request is not valid JSON: "+err.Error())
+		return
+	}
+	if body.Decision != sessions.Allow && body.Decision != sessions.Deny {
+		writeErr(w, http.StatusBadRequest, "The decision must be allow or deny.")
+		return
+	}
+	if err := s.cfg.Sessions.Answer(body.ID, body.Ask, body.Decision); err != nil {
+		// With a valid decision, the only way to fail is that the prompt is gone (sessions.ErrGone).
+		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, SessionList{Sessions: s.cfg.Sessions.List()})
