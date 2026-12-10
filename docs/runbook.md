@@ -123,6 +123,8 @@ In the admin console > Access controls, with your devices' tailnet IPs:
 
 `"ip": ["*"]` also covers mosh, which uses UDP ports 60000 to 61000 on the Host. The `tests` run when you save, so a policy that breaks access is refused. If `console` gets a new IP (section 3), update `hosts`.
 
+On the Host, Chrome also needs **Use secure DNS** off (`chrome://settings/security`), as on the Phone: with it on, it cannot find `console` (`DNS_PROBE_FINISHED_NXDOMAIN`) although the rest of macOS can.
+
 Check from the Host: `curl -m 5 -o /dev/null -w "%{http_code}\n" https://console.tail1234.ts.net` prints `200`.
 
 ## 6. HTTPS certificates and Serve
@@ -248,3 +250,4 @@ Record the date and the result each time.
 | 2026-12-09 | Sessions start at the Phone's size (issue 25) | after one Terminal screen had been opened on the Phone, a new session and a resumed one each showed Claude's banner once in Scrollback (before: twice, from the 120×40 start). The first start on a device still starts at 120×40 |
 | 2026-12-10 | Pinned projects on the Phone (issue 05) | passed: a pinned Project listed under Pinned projects with its unpin button and session count, the rest under Other projects |
 | 2026-12-10 | Console off and on (issue 06, first part) | in Ghostty on the Host: `status` said On, 524 MB, 1 Claude session; `off` left no Console process, the session Ended and the owner's `main` tmux session running, and a Claude session started in Ghostty carried on; `on` brought it back, and on the Phone the ended session was under Past sessions and Resume reopened its conversation. Not checked: that it stays off after a reboot |
+| 2026-12-10 | Menu bar item (issue 06) | the setup script installed it and the Console's session survived; the menu showed On, 118 MB, 1 Claude session; Turn Console Off asked, naming the session; off showed Off, Nothing running, the hollow icon and Open Console greyed; on again from the menu. Open Console first failed: the access rule still denied the Host, and Chrome with Secure DNS did not find the name; with both changed the page opened on the Host. Not tried by hand: Start at login, Quit menu bar item |
