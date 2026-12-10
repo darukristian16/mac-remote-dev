@@ -802,6 +802,38 @@ test('a wrapped line of a command looks different from a new line', async ({ pag
   expect(drawn.hebrew).toEqual([...drawn.hebrew].sort((a, b) => a - b));
 });
 
+test('a command wraps as in a terminal, so a space shows wherever the line breaks', async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 852 });
+  await board(page);
+  waitHook(ASKING);
+  const line = section(page, 'Needs you').locator('.row pre > span');
+  await expect(line).toBeVisible();
+  // The block's own line, filled with each pair after every length of lead-in, so the space falls on
+  // every column, the wrap point among them: where the visible characters land has to differ.
+  const alike = await line.evaluate((el, pairs) => {
+    const drawn = (text: string) => {
+      el.textContent = text;
+      const r = document.createRange(), at = el.getBoundingClientRect();
+      return [...text].map((ch, i) => {
+        if (ch === ' ') return '';
+        r.setStart(el.firstChild!, i); r.setEnd(el.firstChild!, i + 1);
+        const b = r.getBoundingClientRect();
+        return `${ch}${Math.round(b.x - at.x)},${Math.round(b.y - at.y)}`;
+      }).join('');
+    };
+    const out: string[] = [];
+    for (const [a, b] of pairs) {
+      for (let n = 0; n <= 80; n++) {
+        for (const lead of [`${'x'.repeat(n)} `, 'x'.repeat(n)]) {
+          if (drawn(lead + a) === drawn(lead + b)) out.push(`${lead.length}: ${b}`);
+        }
+      }
+    }
+    return out;
+  }, [['--message', '-- message'], ['./build-/home', './build- /home']]);
+  expect(alike).toEqual([]);
+});
+
 /** Stops the page's clock, so a button that is not live yet stays so until the test lets time pass. */
 const freeze = (page: Page) => page.clock.pauseAt(Date.now() + 200);
 
@@ -830,6 +862,31 @@ test('a row that slides under the thumb is not live at once', async ({ page }) =
   await expect(deny(0)).toBeDisabled();
   await page.clock.resume();
   await expect(deny(0)).toBeEnabled();
+});
+
+test('on a Project, a row that slides up when a working session above it ends is not live at once', async ({ page }) => {
+  await page.clock.install();
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  await page.getByRole('button', { name: /^app/ }).click();
+  // A Project lists its sessions in the order they started: the working one is above.
+  const above = '11111111-1111-4111-8111-111111111111';
+  hook(above, '02-prompt.json');
+  hook(ASKING, '02-prompt.json');
+  waitHook(ASKING);
+  const rows = section(page, 'Claude sessions').locator('.row');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText('Working');
+  const deny = rows.getByRole('button', { name: /^Deny / });
+  await expect(deny).toBeEnabled();
+
+  await freeze(page);
+  hook(above, '09-end.json');
+  // The list is read again in an effect, which waits for a frame.
+  await expect.poll(async () => { await page.clock.runFor(20); return rows.count(); }).toBe(1);
+  await expect(deny).toBeDisabled();
+  await page.clock.resume();
+  await expect(deny).toBeEnabled();
 });
 
 test('buttons that move when the Host comes back are not live at once', async ({ page }) => {

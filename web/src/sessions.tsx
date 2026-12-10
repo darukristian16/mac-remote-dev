@@ -51,18 +51,20 @@ const loadError = new Store<string>('');
 const newest = (a: Session, b: Session) => Date.parse(b.changed) - Date.parse(a.changed);
 
 /**
- * Counts the times answer buttons may have moved under the thumb: the rows under Needs you changed
- * or changed places, or the unreachable banner left when the Host came back. Subscribed here, before
- * any screen, so the render that moves a button is also the one that disables it.
+ * Counts the times answer buttons may have moved under the thumb: a running session came or went,
+ * the rows under Needs you changed or changed places, or the unreachable banner left when the Host
+ * came back. Subscribed here, before any screen, so the render that moves a button is also the one
+ * that disables it.
  */
 export const layoutMoved = new Store(0);
 const moved = () => layoutMoved.update((n) => n + 1);
-let asking = '';
+let rows = '';
 sessionList.subscribe((list) => {
-  const rows = (list ?? []).filter((x) => x.status === 'needs_you');
-  // In the Host's order (a Project's screen) and in the board's.
-  const now = [rows, [...rows].sort(newest)].map((l) => l.map((x) => `${x.id} ${x.ask?.id ?? ''}`).join()).join(';');
-  if (now !== asking) { asking = now; moved(); }
+  const live = (list ?? []).filter(running);
+  const needs = live.filter((x) => x.status === 'needs_you').sort(newest);
+  // Every running row, in the order a Project's screen lists them; then Needs you in the board's.
+  const now = [live.map((x) => x.id), needs.map((x) => `${x.id} ${x.ask?.id ?? ''}`)].join(';');
+  if (now !== rows) { rows = now; moved(); }
 });
 let was = link.value;
 link.subscribe((l) => {

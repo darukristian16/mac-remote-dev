@@ -112,8 +112,9 @@ button.row-main:active { background: var(--surface-2); }
    run of them at a line's end would vanish and one command would read as two */
 .cmd { margin: 0; padding: var(--s-3); border-radius: var(--r-sm); background: var(--surface-2); font: var(--t-code); color: var(--text); white-space: break-spaces; overflow-wrap: anywhere; }
 /* a line of the command; where it wraps it hangs. The space above a new line tells it from a wrapped
-   one even when it starts with spaces or a tab */
-.cmd-line { display: block; min-height: 1lh; padding-left: 2ch; text-indent: -2ch; }
+   one even when it starts with spaces or a tab. It wraps as a terminal does, anywhere and only when
+   full: breaking after a word or a hyphen would hide whether a space is there */
+.cmd-line { display: block; min-height: 1lh; padding-left: 2ch; text-indent: -2ch; white-space: break-spaces; line-break: anywhere; word-break: break-all; }
 .cmd-line + .cmd-line { margin-top: var(--s-2); }
 .ask-folder { font: var(--t-code); white-space: break-spaces; }
 /* shown in the order it is stored: right-to-left letters cannot reorder what is approved. Each block
