@@ -647,7 +647,8 @@ export function ScrollbackScreen({ id }: { id: string }) {
   // cells can rewrap the rows a moment later: it stays there unless the person has moved since.
   useEffect(() => {
     const stop = () => { moved.current = true; };
-    const on = ['touchstart', 'wheel', 'keydown'] as const;
+    // pointerdown: a drag of the page's scrollbar fires no wheel, touch or key event, only this.
+    const on = ['pointerdown', 'touchstart', 'wheel', 'keydown'] as const;
     on.forEach((e) => addEventListener(e, stop, { passive: true }));
     return () => on.forEach((e) => removeEventListener(e, stop));
   }, []);
