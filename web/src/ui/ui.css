@@ -116,7 +116,7 @@ button.row-main:active { background: var(--surface-2); }
    full: breaking after a word or a hyphen would hide whether a space is there */
 .cmd-line { display: block; min-height: 1lh; padding-left: 2ch; text-indent: -2ch; white-space: break-spaces; line-break: anywhere; word-break: break-all; }
 .cmd-line + .cmd-line { margin-top: var(--s-2); }
-.ask-folder { font: var(--t-code); white-space: break-spaces; }
+.ask-folder { font: var(--t-code); white-space: break-spaces; line-break: anywhere; word-break: break-all; }
 /* shown in the order it is stored: right-to-left letters cannot reorder what is approved. Each block
    needs it: an override does not reach into the blocks inside */
 .cmd, .cmd-line, .ask-folder { direction: ltr; unicode-bidi: bidi-override; }

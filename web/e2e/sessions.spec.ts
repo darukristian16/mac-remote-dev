@@ -760,6 +760,9 @@ test('a long run of spaces in a command takes room, so it does not read as two c
   const folder = row.getByText('~/dev/projects/app', { exact: true });
   await expect(folder).toHaveCSS('font-family', /Mono/);
   await expect(folder).toHaveCSS('white-space', 'break-spaces');
+  // And it wraps as the command does, or a space at a break would not show.
+  await expect(folder).toHaveCSS('line-break', 'anywhere');
+  await expect(folder).toHaveCSS('word-break', 'break-all');
   await row.getByRole('button', { name: /^Allow / }).click();
   expect(await linesDrawn(page.getByRole('dialog').locator('pre'))).toBeGreaterThan(2.5);
 });
