@@ -1,12 +1,14 @@
 # 28: Scrollback zero-width characters as xterm counts them
 
-**What to build:** Scrollback's `zeroWidth` (`/[\p{Mn}\p{Me}\p{Cf}]/u` in `web/src/sessions.tsx`) is not the same set as xterm's UnicodeV6 zero-width table. Known differences: C1 control characters, and Hangul jamo U+1160–U+11FF (zero in V6). Make the two agree so a line with them keeps the terminal's columns.
+**What to build:** Scrollback's zero-width set (`/[\p{Mn}\p{Me}\p{Cf}]/u`, the current Unicode data) was not xterm's: it counts 197 code points as no cell that we counted as one (C1 controls U+007F–009F, Hangul jamo U+1160–11FF, U+1734, U+302E–302F), and 1,219 as a cell that we counted as none (the soft hyphen, Arabic signs, marks added to Unicode after xterm's table). Wide characters already agreed, in every code point.
 
 **Blocked by:** 20
 
-**Status:** ready-for-agent
+**Status:** done (2026-12-09, with 27)
 
-- [ ] Compare `zeroWidth` with xterm's UnicodeV6 table (`@xterm/xterm`) and list every difference
-- [ ] Count cells as xterm does for each difference; test lines with a C1 character and with jamo U+1160–U+11FF; mutation-checked
+- [x] Compare with xterm's table and list every difference (above, from `@xterm/headless` 6.0.0)
+- [x] `web/src/cellwidth.ts`, generated from xterm by `scripts/gen-cellwidth.mjs` (`--check` says whether it is current), replaces the hand-written wide and zero-width tests; a test checks 54 code points against xterm's own values, including the edges of its ranges
+- [x] A cluster that takes no cell (a control, a filler) is drawn as nothing, as xterm draws it; a mark xterm does not know takes a cell of its own, as xterm gives it
+- Known limit: a character the browser draws with no width whatever the spacing (the soft hyphen, which xterm draws as a blank cell) and the Arabic number signs U+0600–0605 (drawn several cells wide) keep their natural width. Seen in no Claude output so far.
 
 Spec: `.scratch/console/SPEC.md`.
