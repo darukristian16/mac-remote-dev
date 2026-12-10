@@ -1,6 +1,7 @@
 // Package local is the Console's Host-only endpoint: a Unix socket only the owner's user can open,
 // never served on the tailnet. `console hook` sends Claude Code's hook events to it (SPEC: Session
-// status); the Menu bar item (ADR 0005) will read the Console's status from it.
+// status); the Menu bar item (ADR 0005) reads the Console's status from it and asks it to end what it
+// started before turning it off.
 package local
 
 import (
@@ -15,6 +16,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 )
 
 // MaxEvent bounds one hook event. Claude Code's events are a few kilobytes; a tool's input can be
@@ -34,9 +37,28 @@ type Hooks interface {
 	Hook(pane, tmux string, raw []byte) error
 }
 
+// Console is what the local endpoint serves.
+type Console interface {
+	Hooks
+	Usage(ctx context.Context) sessions.Usage
+	Shutdown(ctx context.Context) error
+}
+
 // Handler serves the local endpoint.
-func Handler(h Hooks) http.Handler {
+func Handler(h Console) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(h.Usage(r.Context()))
+	})
+	mux.HandleFunc("POST /off", func(w http.ResponseWriter, r *http.Request) {
+		// Ending sessions once begun is finished, even if the asker goes away.
+		if err := h.Shutdown(context.WithoutCancel(r.Context())); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("POST /hook", func(w http.ResponseWriter, r *http.Request) {
 		var ev Event
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxEvent+4096)).Decode(&ev); err != nil {
@@ -111,12 +133,7 @@ func Send(socket, pane, tmux string, in io.Reader, timeout time.Duration) error 
 	body, _ := json.Marshal(Event{Pane: pane, Tmux: tmux, Event: b})
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	c := &http.Client{Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", socket)
-		},
-	}}
+	c := client(socket)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://console/hook", bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -132,4 +149,63 @@ func Send(socket, pane, tmux string, in io.Reader, timeout time.Duration) error 
 		return fmt.Errorf("console: %s", bytes.TrimSpace(msg))
 	}
 	return nil
+}
+
+// ErrUnreachable means no Console answers on the socket: it is off, or not working.
+var ErrUnreachable = errors.New("the Console is not answering")
+
+// offTimeout bounds ending every session; each is given a few seconds to exit, all at once.
+const offTimeout = 45 * time.Second
+
+func client(socket string) *http.Client {
+	return &http.Client{Transport: &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			c, err := d.DialContext(ctx, "unix", socket)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", ErrUnreachable, err)
+			}
+			return c, nil
+		},
+	}}
+}
+
+// ask makes one request of the Console and returns its answer if it is want.
+func ask(ctx context.Context, socket, method, path string, want int, timeout time.Duration) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, "http://console"+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := client(socket).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(res.Body, MaxEvent))
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode != want {
+		return nil, fmt.Errorf("console: %s", bytes.TrimSpace(b))
+	}
+	return b, nil
+}
+
+// GetStatus asks the Console at socket what it is using.
+func GetStatus(ctx context.Context, socket string) (sessions.Usage, error) {
+	var u sessions.Usage
+	b, err := ask(ctx, socket, http.MethodGet, "/status", http.StatusOK, 5*time.Second)
+	if err != nil {
+		return u, err
+	}
+	return u, json.Unmarshal(b, &u)
+}
+
+// Off asks the Console at socket to end everything it started. The Console itself keeps running.
+func Off(ctx context.Context, socket string) error {
+	_, err := ask(ctx, socket, http.MethodPost, "/off", http.StatusNoContent, offTimeout)
+	return err
 }

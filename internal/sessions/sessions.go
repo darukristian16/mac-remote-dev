@@ -123,6 +123,7 @@ type Supervisor struct {
 	others   map[string]*other // sessions the Console did not start, and ended ones, by id
 	socket   string            // the tmux server's socket path, as tmux reports it
 	saveMu   sync.Mutex        // one board file write at a time
+	off      bool              // Shutdown has begun: no new sessions
 }
 
 // New returns a Supervisor. Call Run to watch the sessions.
@@ -357,6 +358,10 @@ func (s *Supervisor) start(ctx context.Context, x Session, dir, args string, siz
 	id := x.ID
 	x.Started, x.Tmux = time.Now().UTC().Truncate(time.Second), Prefix+id[:8]
 	s.mu.Lock()
+	if s.off {
+		s.mu.Unlock()
+		return Session{}, ErrOff
+	}
 	if s.starting[id] {
 		s.mu.Unlock()
 		return Session{}, ErrRunning

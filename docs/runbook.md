@@ -172,6 +172,23 @@ The Console runs each Claude session as the real `claude` in a tmux session of i
 "$HOME/Library/Application Support/Console/bin/console" hooks uninstall
 ```
 
+### Turning the Console off and on
+
+In a terminal on the Host that is not one of the Console's own sessions (Ghostty, or Termius; `off` refuses to run inside one):
+
+```sh
+CONSOLE="$HOME/Library/Application Support/Console/bin/console"
+"$CONSOLE" status   # On or Off, memory in use, the Claude sessions it runs
+"$CONSOLE" off      # ends the Claude sessions the Console started, then stops it
+"$CONSOLE" on
+```
+
+- `off` ends only what the Console started. Your own tmux sessions, Claude sessions started in Ghostty or Termius, and Docker containers keep running.
+- It stays off after a reboot, and `scripts/setup-host.sh` updates it without turning it on.
+- While it is off the Phone cannot reach it, so turning it on needs the Host (a terminal there, or Screen Sharing).
+- The ended sessions are listed as Ended, with Resume, once it is on again.
+- A restart of the Console (an install, a crash) is not `off`: its sessions keep running.
+
 ## 10. Later issues
 
 - **Menu bar item** (issue 06): its own launch agent, added to the setup script then.
@@ -223,3 +240,4 @@ Record the date and the result each time.
 | 2026-12-09 | Resume from the ended screen on the Phone (issue 22) | after `/exit` the screen said "This session has ended" with Resume this session; on a session ended before any message, Resume said "No transcript of this session is left in …, so it cannot be resumed" (as designed: Claude writes no transcript until the first message); on a session that had a conversation, Resume brought it back on the Terminal screen with the earlier messages |
 | 2026-12-09 | Sessions start at the Phone's size (issue 25) | after one Terminal screen had been opened on the Phone, a new session and a resumed one each showed Claude's banner once in Scrollback (before: twice, from the 120×40 start). The first start on a device still starts at 120×40 |
 | 2026-12-10 | Pinned projects on the Phone (issue 05) | passed: a pinned Project listed under Pinned projects with its unpin button and session count, the rest under Other projects |
+| 2026-12-10 | Console off and on (issue 06, first part) | in Ghostty on the Host: `status` said On, 524 MB, 1 Claude session; `off` left no Console process, the session Ended and the owner's `main` tmux session running, and a Claude session started in Ghostty carried on; `on` brought it back, and on the Phone the ended session was under Past sessions and Resume reopened its conversation. Not checked: that it stays off after a reboot |

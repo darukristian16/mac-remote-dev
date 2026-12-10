@@ -22,10 +22,11 @@ const (
 	Launchctl = "launchctl"
 	Tailscale = "tailscale"
 	Git       = "git"
+	Ps        = "ps"
 )
 
 // All lists every program name, in a stable order.
-var All = []string{Docker, Tmux, Claude, Launchctl, Tailscale, Git}
+var All = []string{Docker, Tmux, Claude, Launchctl, Tailscale, Git, Ps}
 
 // Programs maps a program name to the absolute path that is run for it.
 type Programs map[string]string
@@ -47,6 +48,7 @@ func Defaults() Programs {
 		Tailscale: {"/Applications/Tailscale.app/Contents/MacOS/Tailscale"},
 		Launchctl: {"/bin/launchctl"},
 		Git:       {"/usr/bin/git"},
+		Ps:        {"/bin/ps"},
 	}
 	dirs := []string{"/opt/homebrew/bin", "/usr/local/bin", filepath.Join(os.Getenv("HOME"), ".local/bin")}
 	p := Programs{}

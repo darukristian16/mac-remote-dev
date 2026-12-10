@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 )
 
 // sockDir is a short folder: macOS limits a socket path to 104 bytes, which t.TempDir() can pass.
@@ -36,6 +38,9 @@ func (r *rec) Hook(pane, tmux string, raw []byte) error {
 	r.pane, r.tmux, r.raw = pane, tmux, string(raw)
 	return r.err
 }
+
+func (r *rec) Usage(context.Context) sessions.Usage { return sessions.Usage{} }
+func (r *rec) Shutdown(context.Context) error       { return nil }
 
 func TestSendReachesTheHandler(t *testing.T) {
 	p := filepath.Join(sockDir(t), "console.sock")

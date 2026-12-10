@@ -4,6 +4,8 @@
 # Claude Code hooks merged into ~/.claude/settings.json and the uploads folder marked trusted in
 # ~/.claude.json (each asked once, with a backup).
 #
+# A Console turned off with `console off` is updated but left off.
+#
 # Re-runnable: every step checks first and changes only what is missing. A second run changes
 # nothing and says so. sudo is asked for only when Remote Login or Screen Sharing must be turned on.
 #
@@ -26,7 +28,7 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DOMAIN="gui/$(id -u)"
 
 usage() {
-	sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
 	exit "${1:-0}"
 }
 
@@ -184,6 +186,8 @@ EOF
 plutil -lint -s "$new_plist" || fail "generated agent file is not valid"
 
 loaded() { launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
+# `console off` disables the agent. Not a pipe: grep -q would end it early and fail under pipefail.
+turned_off() { [[ "$(launchctl print-disabled "$DOMAIN" 2>/dev/null)" == *"\"$LABEL\" => disabled"* ]]; }
 bootstrap() {
 	local _
 	for _ in 1 2 3 4 5; do
@@ -215,7 +219,16 @@ others=$(pgrep -f -- "--state-dir $STATE_DIR" | grep -vx "${agent_pid:-none}" | 
 [ -z "$others" ] || fail "a Console started outside launchd is using $STATE_DIR (pid ${others% }); stop it with: kill ${others% }"
 
 mkdir -p "$(dirname "$PLIST")"
-if [ -f "$PLIST" ] && cmp -s "$new_plist" "$PLIST"; then
+if turned_off; then
+	# The owner's choice holds: install, but do not load.
+	if [ -f "$PLIST" ] && cmp -s "$new_plist" "$PLIST"; then
+		ok "launchd agent file up to date ($PLIST)"
+	else
+		install -m 0644 "$new_plist" "$PLIST"
+		changed "launchd agent file installed ($PLIST)"
+	fi
+	ok "the Console is turned off and stays off; turn it on with: \"$BIN\" on"
+elif [ -f "$PLIST" ] && cmp -s "$new_plist" "$PLIST"; then
 	ok "launchd agent file up to date ($PLIST)"
 	if ! loaded; then
 		bootstrap
@@ -236,7 +249,7 @@ else
 	changed "launchd agent installed and started ($LABEL)"
 fi
 
-check_running
+turned_off || check_running
 
 step "Claude Code hooks (Session status on the Sessions board)"
 # Every Claude session on the Host reports its status through `console hook`. Only the Console's own
