@@ -3,7 +3,7 @@
  * a Project's screen with its Claude sessions, the hidden Projects and the sheet that adds a folder.
  */
 import { useEffect, useState } from 'preact/hooks';
-import { ChevronRight, EyeOff, Folder, FolderGit2, Plus, Search } from 'lucide-preact';
+import { EyeOff, Folder, FolderGit2, Pin, PinOff, Plus, Search } from 'lucide-preact';
 import { AppBar } from './ui/AppBar';
 import { Icon } from './ui/Icon';
 import { Empty, NavRow, Page, Section } from './ui/Page';
@@ -17,7 +17,7 @@ import { back, closeSheet, openSheet, push } from './nav';
 import { Store, useStore } from './store';
 import { NewSessionAction, PastSessions, ProjectSessions, running, useSessions, type Session } from './sessions';
 
-export interface Project { id: string; name: string; path: string; added: boolean; git: boolean }
+export interface Project { id: string; name: string; path: string; added: boolean; pinned: boolean; git: boolean }
 export interface ProjectList { projects: Project[]; hidden: Project[] }
 
 /** The last list the Host sent; kept while the Host is unreachable. */
@@ -36,7 +36,7 @@ export async function loadProjects() {
 }
 
 /** Sends one change; the reply is the new list. Throws the Host's reason. */
-async function change(path: '/api/projects' | '/api/projects/hide' | '/api/projects/show', target: string) {
+async function change(path: '/api/projects' | '/api/projects/hide' | '/api/projects/show' | '/api/projects/pin' | '/api/projects/unpin', target: string) {
   projectList.set(await post<ProjectList>(path, { path: target }));
 }
 
@@ -59,11 +59,26 @@ function reasonOf(e: unknown): string {
   return e instanceof ApiError || e instanceof Error ? e.message : String(e);
 }
 
-/** A Project: its running Claude sessions as a status (Needs you when one waits), or its folder when none runs. */
+/** Pins or unpins a Project; the reply is the new list, so the Project moves between the sections. Keeps the reason when it cannot. */
+function usePin(p: Project) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const toggle = async () => {
+    setBusy(true); setErr('');
+    try { await change(p.pinned ? '/api/projects/unpin' : '/api/projects/pin', p.id); } catch (e) { setErr(reasonOf(e)); }
+    setBusy(false);
+  };
+  return { busy, err, toggle };
+}
+
+/** A Project: its running Claude sessions as a status (Needs you when one waits), or its folder when none runs; and Pin or Unpin. */
 function ProjectRow({ p, sessions }: { p: Project; sessions: Session[] }) {
+  const online = useHostReachable();
+  const pin = usePin(p);
   const n = sessions.length;
   const needs = sessions.some((x) => x.status === 'needs_you');
   return (
+    <>
     <div class="row">
       <button type="button" class="row-main" onClick={() => push({ s: 'project', id: p.id })}>
         <span class="row-lead"><Icon of={p.added ? Folder : FolderGit2} /></span>
@@ -75,9 +90,21 @@ function ProjectRow({ p, sessions }: { p: Project; sessions: Session[] }) {
               : <StatusLabel status="running" word={n === 1 ? '1 session' : `${n} sessions`} />}</span>
             : <span class="row-meta mono ellip">{p.path}</span>}
         </span>
-        <Icon of={ChevronRight} class="row-chev" />
       </button>
+      <span class="row-trail">
+        <button type="button" class="iconbtn" onClick={() => void pin.toggle()} disabled={!online || pin.busy} aria-busy={pin.busy}
+          aria-label={`${pin.busy ? (p.pinned ? 'Unpinning' : 'Pinning') : (p.pinned ? 'Unpin' : 'Pin')} ${p.name}`}>
+          {pin.busy ? <span class="spin" aria-hidden="true" /> : <Icon of={p.pinned ? PinOff : Pin} />}
+        </button>
+      </span>
     </div>
+    {/* The reason in a row of its own: not inside the row's button, where tapping it would open the Project. */}
+    {pin.err && (
+      <div class="row">
+        <div class="row-main"><div class="row-text"><FieldError reason={pin.err} /></div></div>
+      </div>
+    )}
+    </>
   );
 }
 
@@ -101,6 +128,10 @@ export function Projects() {
     return <Page bar={bar}>{err ? <Section><p class="card">{err}</p></Section> : <SkeletonRows />}</Page>;
   }
   const shown = list.projects.filter((p) => matches(p, q));
+  // The Host lists pinned Projects first; the page keeps them in a section of their own.
+  const pinned = shown.filter((p) => p.pinned);
+  const rest = shown.filter((p) => !p.pinned);
+  const row = (p: Project) => <ProjectRow key={p.id} p={p} sessions={sessions?.filter((x) => x.project === p.id && running(x)) ?? []} />;
   return (
     <Page bar={bar}>
       {list.projects.length > 0 && (
@@ -118,9 +149,16 @@ export function Projects() {
         </Empty>
       ) : (
         <>
-          <Section title="All projects">
-            <div class="list">{shown.map((p) => <ProjectRow key={p.id} p={p} sessions={sessions?.filter((x) => x.project === p.id && running(x)) ?? []} />)}</div>
-          </Section>
+          {pinned.length > 0 && (
+            <Section title="Pinned projects">
+              <div class="list">{pinned.map(row)}</div>
+            </Section>
+          )}
+          {rest.length > 0 && (
+            <Section title={pinned.length > 0 ? 'Other projects' : 'All projects'}>
+              <div class="list">{rest.map(row)}</div>
+            </Section>
+          )}
           <Section><AddButton block /></Section>
         </>
       )}
@@ -143,6 +181,7 @@ export function ProjectScreen({ id }: { id: string }) {
   const [err, setErr] = useState('');
   const p = list?.projects.find((x) => x.id === id) ?? list?.hidden.find((x) => x.id === id);
   const hidden = !!list?.hidden.some((x) => x.id === id);
+  const pin = usePin(p ?? { id, name: '', path: '', added: false, pinned: false, git: false });
 
   if (!p) {
     return (
@@ -168,7 +207,13 @@ export function ProjectScreen({ id }: { id: string }) {
       {!hidden && (
         <Section>
           <div class="stack">
-            <button type="button" class="btn btn-block" onClick={onHide} disabled={!online || busy} aria-busy={busy}>
+            <button type="button" class="btn btn-block" onClick={() => void pin.toggle()} disabled={!online || busy || pin.busy} aria-busy={pin.busy}>
+              {pin.busy
+                ? <><span class="spin" aria-hidden="true" /><span class="sr">{p.pinned ? 'Unpinning' : 'Pinning'}</span></>
+                : <><Icon of={p.pinned ? PinOff : Pin} />{p.pinned ? 'Unpin' : 'Pin'}</>}
+            </button>
+            {pin.err && <FieldError reason={pin.err} />}
+            <button type="button" class="btn btn-block" onClick={onHide} disabled={!online || busy || pin.busy} aria-busy={busy}>
               {busy ? <><span class="spin" aria-hidden="true" /><span class="sr">Hiding</span></> : <><Icon of={EyeOff} />Hide from Projects</>}
             </button>
             {err && <FieldError reason={err} />}

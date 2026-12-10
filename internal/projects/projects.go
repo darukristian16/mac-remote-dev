@@ -1,6 +1,7 @@
 // Package projects is the Projects list: every git repo directly under ~/dev/projects, plus folders
-// the owner added, minus the ones they hid. A Project is identified by its canonical absolute path
-// (symlinks resolved). Added and hidden Projects live in the central config, never in a Project.
+// the owner added, minus the ones they hid, the pinned ones first. A Project is identified by its
+// canonical absolute path (symlinks resolved). Added, hidden and pinned Projects live in the central
+// config, never in a Project.
 package projects
 
 import (
@@ -25,6 +26,8 @@ type Project struct {
 	Path string `json:"path"`
 	// Added is true for a folder the owner added rather than a discovered repo.
 	Added bool `json:"added"`
+	// Pinned is true for a Project the owner pinned: Pinned projects list first.
+	Pinned bool `json:"pinned"`
 	// Git is true for a git repo (a folder or a worktree), the only kind that can spawn worktrees.
 	Git bool `json:"git"`
 }
@@ -160,6 +163,50 @@ func (s *Service) Hide(id string) (List, error) {
 	return s.list(f, ""), nil
 }
 
+// Pin makes a Project list first. Pinning one that is pinned changes nothing; a hidden one keeps
+// its pin for when it is shown.
+func (s *Service) Pin(id string) (List, error) {
+	f, err := s.store.Get()
+	if err != nil {
+		return List{}, err
+	}
+	if _, ok := s.all(f)[id]; !ok {
+		return List{}, reason(404, "%s is not a Project.", s.display(id))
+	}
+	f, err = s.store.Update(func(f *config.File) error {
+		if !slices.Contains(f.Projects.Pinned, id) {
+			f.Projects.Pinned = append(f.Projects.Pinned, id)
+		}
+		return nil
+	})
+	if err != nil {
+		return List{}, err
+	}
+	return s.list(f, ""), nil
+}
+
+// Unpin takes a Project out of the pinned ones.
+func (s *Service) Unpin(id string) (List, error) {
+	f, err := s.store.Get()
+	if err != nil {
+		return List{}, err
+	}
+	if _, ok := s.all(f)[id]; !ok {
+		return List{}, reason(404, "%s is not a Project.", s.display(id))
+	}
+	if !slices.Contains(f.Projects.Pinned, id) {
+		return List{}, reason(404, "%s is not pinned.", s.display(id))
+	}
+	f, err = s.store.Update(func(f *config.File) error {
+		f.Projects.Pinned = remove(f.Projects.Pinned, id)
+		return nil
+	})
+	if err != nil {
+		return List{}, err
+	}
+	return s.list(f, ""), nil
+}
+
 // Show puts a hidden Project back in the list.
 func (s *Service) Show(id string) (List, error) {
 	f, err := s.store.Get()
@@ -231,6 +278,7 @@ func (s *Service) list(f config.File, q string) List {
 	q = strings.ToLower(strings.TrimSpace(q))
 	l := List{Projects: []Project{}, Hidden: []Project{}}
 	for id, p := range all {
+		p.Pinned = slices.Contains(f.Projects.Pinned, id)
 		switch {
 		case slices.Contains(f.Projects.Hidden, id):
 			l.Hidden = append(l.Hidden, p)
@@ -239,6 +287,8 @@ func (s *Service) list(f config.File, q string) List {
 		}
 	}
 	byName(l.Projects)
+	// Pinned first, each group by name (a stable sort keeps byName's order inside them).
+	sort.SliceStable(l.Projects, func(i, j int) bool { return l.Projects[i].Pinned && !l.Projects[j].Pinned })
 	byName(l.Hidden)
 	return l
 }

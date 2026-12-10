@@ -51,7 +51,7 @@ func TestGetReturnsACopy(t *testing.T) {
 
 func TestNewerVersionIsRefused(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.json")
-	os.WriteFile(p, []byte(`{"version": 3}`), 0o600)
+	os.WriteFile(p, []byte(`{"version": 4}`), 0o600)
 	if _, err := Open(p).Get(); err == nil || !strings.Contains(err.Error(), "newer than this Console") {
 		t.Fatalf("got %v", err)
 	}
@@ -61,6 +61,7 @@ func TestOlderFilesAreRead(t *testing.T) {
 	for _, old := range []string{
 		`{"version":1,"projects":{"added":["/a"],"hidden":[]}}`,
 		`{"version":2,"projects":{"added":["/a"],"hidden":[],"spawn":{"/a":"worktree"}}}`, // Remote Control's spawn mode, no longer read
+		`{"version":3,"projects":{"added":["/a"],"hidden":[],"pinned":[]}}`,
 	} {
 		p := filepath.Join(t.TempDir(), "config.json")
 		os.WriteFile(p, []byte(old), 0o600)
@@ -68,8 +69,32 @@ func TestOlderFilesAreRead(t *testing.T) {
 			t.Fatal(err)
 		}
 		f, err := Open(p).Get()
-		if err != nil || f.Version != 2 || len(f.Projects.Added) != 1 || f.Projects.Added[0] != "/a" {
+		if err != nil || f.Version != Version || len(f.Projects.Added) != 1 || f.Projects.Added[0] != "/a" {
 			t.Fatalf("%s reopened: %+v, %v", old, f, err)
 		}
+	}
+}
+
+// Pins are written and read back, and an older Console (version 2), which does not know them and
+// would drop them when it saved, refuses the file instead.
+func TestPinnedAreKeptAndAnOlderConsoleRefusesThem(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	if _, err := Open(p).Update(func(f *File) error { f.Projects.Pinned = []string{"/b", "/a"}; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Open(p).Get()
+	if err != nil || len(f.Projects.Pinned) != 2 || f.Projects.Pinned[0] != "/b" || f.Projects.Pinned[1] != "/a" {
+		t.Fatalf("reopened: %+v, %v", f, err)
+	}
+	if f.Version <= 2 {
+		t.Fatalf("version %d: an older Console would read this file and drop the pins", f.Version)
+	}
+	f.Projects.Pinned[0] = "/changed"
+	if g, _ := Open(p).Get(); g.Projects.Pinned[0] != "/b" {
+		t.Fatal("Get exposed the stored slice")
+	}
+	raw, _ := os.ReadFile(p)
+	if !strings.Contains(string(raw), `"pinned"`) {
+		t.Fatalf("file has no pinned list:\n%s", raw)
 	}
 }
