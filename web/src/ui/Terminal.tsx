@@ -16,6 +16,7 @@ import { Icon } from './Icon';
 import { Section } from './Page';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes';
 import '@xterm/xterm/css/xterm.css';
 import { theme } from '../theme';
 import { useStore } from '../store';
@@ -94,9 +95,12 @@ export function Terminal({ id, label, readOnly, onState }: {
   // One xterm and one connection per session shown.
   useEffect(() => {
     const el = box.current!;
-    const x = new XTerm({ ...tokenFont(), theme: tokenTheme(), scrollback: SCROLLBACK, cursorBlink: false, allowProposedApi: false });
+    const x = new XTerm({ ...tokenFont(), theme: tokenTheme(), scrollback: SCROLLBACK, cursorBlink: false, allowProposedApi: true });
     const fit = new FitAddon();
     x.loadAddon(fit);
+    // Emoji take two cells, as tmux lays them out (needs the proposed API above); Scrollback counts
+    // with the same rules (cellwidth.ts).
+    x.loadAddon(new UnicodeGraphemesAddon());
     x.open(el);
     x.textarea?.setAttribute('aria-label', label);
     term.current = x;

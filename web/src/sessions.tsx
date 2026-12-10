@@ -21,7 +21,7 @@ import { closeSheet, openSheet, push } from './nav';
 import { loadProjects, projectList, type Project } from './projects';
 import { Store, useStore } from './store';
 import { lastTermSize } from './termsize';
-import { cells } from './cellwidth';
+import { cells, pieces } from './cellwidth';
 
 export type SessionStatus = 'working' | 'needs_you' | 'done' | 'failed' | 'ended';
 
@@ -477,25 +477,12 @@ const NON_ASCII = /[^\x00-\x7e]/u;
 const NO_CELL = NaN;
 const segmenter = typeof Intl !== 'undefined' && 'Segmenter' in Intl ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
 
-/** The cells xterm gives a character cluster: those of its code points, one each for a skin tone, a joiner's neighbours, a flag's halves, and none for a mark. */
-function clusterCells(cluster: string): number {
-  let n = 0;
-  for (const c of cluster) n += cells(c.codePointAt(0)!);
-  return n;
-}
-
 /**
  * s as the pieces that are drawn as one: a character with its marks, an emoji with its skin tone or
- * joined to others. Without Intl.Segmenter, a character and the zero-width code points after it.
+ * joined to others. Without Intl.Segmenter, as the terminal joins them.
  */
 function clusters(s: string): string[] {
-  if (segmenter) return Array.from(segmenter.segment(s), (x) => x.segment);
-  const out: string[] = [];
-  for (const c of s) {
-    if (out.length && cells(c.codePointAt(0)!) === 0) out[out.length - 1] += c;
-    else out.push(c);
-  }
-  return out;
+  return segmenter ? Array.from(segmenter.segment(s), (x) => x.segment) : pieces(s);
 }
 
 type Cells = { base: number; each: Map<string, number> };
@@ -507,9 +494,8 @@ type Cells = { base: number; each: Map<string, number> };
  * (⏺ from the symbol font, ─ from the device's own) is wider or narrower than a cell; xterm evens
  * each to its cells, and so does this. base is the spacing for every character, each the spacing for
  * the clusters that differ, measured once in a hidden copy of the text box after the fonts have
- * loaded. A cluster's cells are counted as xterm counts them (cellwidth.ts): a skin tone, a flag's
- * halves or the people of a joined emoji take one each (two for a wide character), a mark or a
- * joiner none; a cluster is spaced as one, though the font draws it as a single glyph.
+ * loaded. A cluster's cells are counted as the terminal counts them (cellwidth.ts) and it is spaced
+ * as one: an emoji is two cells, with its skin tone or the others joined to it.
  */
 async function cellSpacing(text: string, room: number, cols: number): Promise<Cells> {
   const each = new Map<string, number>();
@@ -560,7 +546,7 @@ async function cellSpacing(text: string, room: number, cols: number): Promise<Ce
     const cell = Math.min(Math.floor(raw * n) / n, Math.floor(((room - 1 / devicePixelRatio) / n) * 1000) / 1000);
     const base = fit('W', cell);
     for (const c of chars) {
-      const n = clusterCells(c);
+      const n = cells(c);
       if (n === 0) { each.set(c, NO_CELL); continue; }
       const d = fit(c, n * cell);
       if (Math.abs(d - base) > 0.01) each.set(c, d);
@@ -573,7 +559,7 @@ async function cellSpacing(text: string, room: number, cols: number): Promise<Ce
 
 /**
  * s with each run of clusters that take the same spacing in a span that adds it. A cluster is
- * spaced as one (an emoji joined to others is one glyph, drawn in the cells xterm gives its parts).
+ * spaced as one (an emoji joined to others is one glyph).
  */
 function evened(s: string, spacing: Map<string, number>): ComponentChildren {
   if (!spacing.size || !NON_ASCII.test(s)) return s;

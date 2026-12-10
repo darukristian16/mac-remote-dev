@@ -378,17 +378,17 @@ test('Scrollback shows the session as text, finds in it from the newest match, a
   await expect(term).toContainText('got alpha two');
 });
 
-// A character takes the cells xterm gives it (its Unicode "6", counted by code point): an emoji with a
-// skin tone, a joiner or a flag takes one each for its pieces, a mark none. Scrollback puts each such
+// A character cluster takes the cells the terminal gives it: xterm with its graphemes add-on, which
+// counts as tmux does (an emoji is two cells, however many code points make it). Scrollback puts each
 // cluster in exactly those cells, so what follows it is in the column the terminal has it in. The
-// cells are those of the bytes tmux sends xterm, read back from xterm itself.
+// numbers are read back from xterm itself, with the add-on.
 test('Scrollback puts a character cluster in the cells xterm gives it, so the text after it is in its column', async ({ page }) => {
   const cases: [string, string, number][] = [
-    ['heart with VS16', '❤️', 1], ['heart', '❤', 1], ['thumbs up', '👍', 1], ['thumbs up with a skin tone', '👍🏽', 2],
-    ['family joined by ZWJ', '👨‍👩‍👧', 3], ['flag', '🇯🇵', 2], ['e with an accent mark', 'e\u0301', 1],
-    ['ka with a dakuten mark', 'か\u3099', 2], ['woman, heart, man joined', '👩‍❤️‍👨', 3], ['keycap 1', '1\uFE0F\u20E3', 1],
-    ['wide', 'が', 2], ['C1 control (none)', '\u0085', 0], ['Hangul jamo filler (none)', '\u1160', 0],
-    ['mark added after xterm\'s table (a cell of its own)', 'क\u093a', 2],
+    ['heart with VS16', '❤️', 2], ['heart', '❤', 1], ['thumbs up', '👍', 2], ['thumbs up with a skin tone', '👍🏽', 2],
+    ['family joined by ZWJ', '👨‍👩‍👧', 2], ['flag', '🇯🇵', 2], ['e with an accent mark', 'é', 1],
+    ['ka with a dakuten mark', 'が', 2], ['woman, heart, man joined', '👩‍❤️‍👨', 2], ['keycap 1', '1️⃣', 2],
+    ['wide', 'が', 2], ['check mark button', '✅', 2], ['C1 control (none)', '\u0085', 0],
+    ['mark joined to its letter', 'कऺ', 1],
   ];
   await page.goto(c.url);
   await tab(page, 'Projects').click();
@@ -471,6 +471,64 @@ test('Scrollback fits a full row in the terminal\'s own columns, even where they
     return room - r.getBoundingClientRect().width;
   });
   expect(spare).toBeGreaterThanOrEqual(1 / await page.evaluate(() => devicePixelRatio) - 0.02);
+});
+
+// An emoji is wider than a cell: it must have the cells to be drawn in, or it paints over what
+// follows it (issue 30: the ] after ❤️ was hidden on the Phone).
+test('no emoji paints over the character after it, in Scrollback or in the terminal', async ({ page }) => {
+  const line = '[✅ 👨‍👩‍👧 🇯🇵 が 👍🏽 ❤️]';
+  const emoji = ['✅', '👨‍👩‍👧', '🇯🇵', '👍🏽', '❤️'];
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  await page.getByRole('button', { name: /^app/ }).click();
+  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('dialog', { name: 'New Claude session' }).getByRole('button', { name: 'Start' }).click();
+  const term = page.locator('.term');
+  await expect(term).toContainText('Claude stand-in ready');
+
+  // The terminal: each emoji's box is as wide as the glyph drawn in it.
+  await page.getByRole('textbox', { name: 'Message Claude' }).fill(line);
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(term).toContainText(`got ${line.slice(0, 2)}`);
+  await page.evaluate(() => document.fonts.ready);
+  const inTerminal = await term.evaluate((el, emoji) => {
+    const rows = el.querySelector('.xterm-rows')!;
+    const ctx = new OffscreenCanvas(1, 1).getContext('2d')!;
+    const cs = getComputedStyle(rows);
+    ctx.font = `${cs.fontSize} ${cs.fontFamily}`;
+    return emoji.map((g) => {
+      const span = [...rows.querySelectorAll('span')].find((x) => x.textContent === g);
+      return { g, glyph: ctx.measureText(g).width, room: span ? span.getBoundingClientRect().width : 0 };
+    });
+  }, emoji);
+  expect(inTerminal.filter((r) => r.room < r.glyph - 1.5)).toEqual([]);
+
+  // Scrollback: the next character starts where the glyph ends, or later.
+  await page.route('**/api/sessions/*/scrollback', (r) => r.fulfill({ json: { text: line, cols: 48 } }));
+  await page.getByRole('button', { name: 'Scrollback' }).click();
+  const text = page.locator('main pre.prose');
+  await expect(text).toContainText(']');
+  await page.evaluate(() => document.fonts.ready);
+  const overlaps = () => text.evaluate((root, emoji) => {
+    const nodes: Text[] = [];
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let t = w.nextNode(); t; t = w.nextNode()) nodes.push(t as Text);
+    const full = nodes.map((t) => t.data).join('');
+    const left = (i: number) => {
+      let o = i, t = nodes[0];
+      for (const n of nodes) { t = n; if (o < n.data.length) break; o -= n.data.length; }
+      const r = document.createRange(); r.setStart(t, o); r.setEnd(t, o + 1);
+      return r.getBoundingClientRect().left;
+    };
+    const ctx = new OffscreenCanvas(1, 1).getContext('2d')!;
+    const cs = getComputedStyle(root);
+    ctx.font = `${cs.fontSize} ${cs.fontFamily}`;
+    return emoji.map((g) => {
+      const at = full.indexOf(g);
+      return { g, glyph: ctx.measureText(g).width, room: left(at + g.length) - left(at) };
+    }).filter((r) => r.room < r.glyph - 1.5);
+  }, emoji);
+  await expect.poll(overlaps).toEqual([]);
 });
 
 // ---- the Sessions board, fed by Claude Code hooks ---------------------------------------------

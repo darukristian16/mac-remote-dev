@@ -4,12 +4,14 @@
 
 **Blocked by:** 27
 
-**Status:** needs-design
+**Status:** in review (2026-12-10); the Phone check is left
 
-Open: how much room a glyph wider than its cells takes. Giving it the cells its own width needs (rounded up) keeps every character visible but moves the rest of the line off xterm's grid by a cell; the live terminal itself draws ❤️ two cells wide in the browser (measured) though its grid says one. Measure the Phone's emoji font (Noto Color Emoji) for ✅ ❤️ 👍 👍🏽 🇯🇵 👨‍👩‍👧 before choosing a rule.
+Cause: the terminal counted cells with xterm's old table (most emoji one cell), while tmux, which lays the text out, and the Phone's font give them two. Measured on the Phone: every colour emoji is drawn 2.08 cells wide; tmux 3.8 gives each of them 2. The live terminal had the same overlap, and tmux's redraws came out garbled.
 
-- [ ] Measure the glyph widths on the Phone and the live terminal's drawing of the same line
-- [ ] A rule that shows every character, tested with a line like `[✅ 👨‍👩‍👧 🇯🇵 が 👍🏽 ❤️]` where the `]` must be visible (no glyph overlaps the next character's box)
+Decided (owner): xterm's graphemes add-on (`@xterm/addon-unicode-graphemes` 0.4.0, experimental) in the Terminal screen, and Scrollback counting with the same rules (`web/src/cellwidth.ts`). Of 61 samples, 58 now agree with tmux (37 before). Not covered: emoji newer than the add-on's table (🫠: one cell, as before), a zero-width space (one cell, as before) and a variation selector on its own (two cells, one before; it does not occur alone in practice). This replaces the widths of issues 27 and 28, and `scripts/gen-cellwidth.mjs`, which generated xterm's old table, goes.
+
+- [x] Measure the glyph widths on the Phone and the live terminal's drawing of the same line
+- [x] A rule that shows every character, tested with a line like `[✅ 👨‍👩‍👧 🇯🇵 が 👍🏽 ❤️]` where the `]` must be visible (each emoji has the cells to be drawn in; the test allows 1.5px, and the Phone draws it 0.5px wider than two cells)
 - [ ] Phone: the line above, `]` visible
 
 Spec: `.scratch/console/SPEC.md`.
