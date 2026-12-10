@@ -117,7 +117,8 @@ func main() {
 		*uploads = defaultUploads(cfg.Projects.Home())
 	}
 	cfg.Sessions = sessions.New(sessions.Options{Programs: progs, OnChange: func() { cfg.Hub.Notify("sessions") },
-		ProjectOf: cfg.Projects.Of, Board: filepath.Join(filepath.Dir(confFile), "sessions.json"), Uploads: *uploads})
+		ProjectOf: cfg.Projects.Of, Board: filepath.Join(filepath.Dir(confFile), "sessions.json"), Uploads: *uploads,
+		Home: cfg.Projects.Home()})
 	go cfg.Sessions.Run(ctx)
 	cfg.Transcripts = transcripts.New(filepath.Join(cfg.Projects.Home(), ".claude", "projects"))
 

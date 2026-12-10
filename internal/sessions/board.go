@@ -66,7 +66,11 @@ func (s *Supervisor) save() {
 	}
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
-	b, err := json.Marshal(s.List())
+	l := s.List()
+	for i := range l {
+		l[i].Ask = nil // a restarted Console holds no prompt, and no command is kept on disk
+	}
+	b, err := json.Marshal(l)
 	if err == nil {
 		tmp := s.o.Board + ".tmp"
 		if err = os.MkdirAll(filepath.Dir(s.o.Board), 0o700); err == nil {
