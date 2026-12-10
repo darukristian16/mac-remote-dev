@@ -130,3 +130,77 @@ test('what is typed into a sheet just opened is kept, however late its first fra
   await expect(field).toHaveValue('~/');
   await expect(sheet.getByRole('alert')).toHaveCount(0);
 });
+
+const section = (page: Page, name: string) => page.locator('main .section', { has: page.getByRole('heading', { name, exact: true }) });
+
+test('a pinned Project lists first, under Pinned projects, and pins survive a restart', async ({ page }) => {
+  repos('alpha', 'beta', 'gamma', 'delta');
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  // Nothing pinned: no Pinned projects section.
+  await expect(page.getByRole('heading', { name: 'Pinned projects' })).toHaveCount(0);
+  await expect(rows(page)).toHaveText(['alpha', 'beta', 'delta', 'gamma']);
+
+  // Pin from a row: it moves up to Pinned projects, and its button turns into Unpin.
+  await page.getByRole('button', { name: 'Pin gamma', exact: true }).click();
+  await expect(section(page, 'Pinned projects').locator('.row-title')).toHaveText(['gamma']);
+  await expect(section(page, 'Other projects').locator('.row-title')).toHaveText(['alpha', 'beta', 'delta']);
+  await expect(page.getByRole('button', { name: 'Unpin gamma', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Pin gamma', exact: true })).toHaveCount(0);
+
+  // Pin from the Project's own screen.
+  await page.getByRole('button', { name: /^beta/ }).click();
+  await expect(title(page)).toHaveText('beta');
+  await page.getByRole('button', { name: 'Pin', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Unpin', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(section(page, 'Pinned projects').locator('.row-title')).toHaveText(['beta', 'gamma']);
+
+  // Search keeps both sections, pinned first; a search that matches only one drops the other.
+  const search = page.getByRole('searchbox', { name: 'Find a Project' });
+  await search.fill('a');
+  await expect(section(page, 'Pinned projects').locator('.row-title')).toHaveText(['beta', 'gamma']);
+  await expect(section(page, 'Other projects').locator('.row-title')).toHaveText(['alpha', 'delta']);
+  await search.fill('alp');
+  await expect(page.getByRole('heading', { name: 'Pinned projects' })).toHaveCount(0);
+  await expect(rows(page)).toHaveText(['alpha']);
+  await search.fill('');
+
+  // Pins are kept: a restart of the Console, and a reload of the page.
+  await c.stop();
+  await c.restart();
+  await page.reload();
+  await tab(page, 'Projects').click();
+  await expect(section(page, 'Pinned projects').locator('.row-title')).toHaveText(['beta', 'gamma']);
+
+  // Unpin from a row, and from the Project's screen.
+  await page.getByRole('button', { name: 'Unpin gamma', exact: true }).click();
+  await expect(section(page, 'Pinned projects').locator('.row-title')).toHaveText(['beta']);
+  await page.getByRole('button', { name: /^beta/ }).click();
+  await page.getByRole('button', { name: 'Unpin', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Pin', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Pinned projects' })).toHaveCount(0);
+  await expect(rows(page)).toHaveText(['alpha', 'beta', 'delta', 'gamma']);
+});
+
+test('a pin the Host refuses says why, on the row and on the Project screen, and changes nothing', async ({ page }) => {
+  repos('alpha', 'beta');
+  await page.route('**/api/projects/pin', (r) => r.fulfill({ status: 404, contentType: 'application/json',
+    body: JSON.stringify({ error: '~/dev/projects/alpha is not a Project.' }) }));
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  await page.getByRole('button', { name: 'Pin alpha', exact: true }).click();
+  await expect(page.getByRole('alert')).toHaveText('~/dev/projects/alpha is not a Project.');
+  // Not inside the row's button: tapping the reason does not open the Project.
+  await expect(page.locator('button [role="alert"]')).toHaveCount(0);
+  await page.getByRole('alert').click();
+  await expect(title(page)).toHaveText('Projects');
+  await expect(page.getByRole('heading', { name: 'Pinned projects' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Pin alpha', exact: true })).toBeEnabled();
+
+  await page.getByRole('button', { name: /^alpha/ }).click();
+  await page.getByRole('button', { name: 'Pin', exact: true }).click();
+  await expect(page.getByRole('alert')).toHaveText('~/dev/projects/alpha is not a Project.');
+  await expect(page.getByRole('button', { name: 'Pin', exact: true })).toBeEnabled();
+});

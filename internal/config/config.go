@@ -1,5 +1,5 @@
-// Package config is the Console's one central config file on the Host: added and hidden Projects
-// now, and Pinned projects, dev servers and Quick commands as later slices add them.
+// Package config is the Console's one central config file on the Host: added, hidden and Pinned
+// Projects now, and dev servers and Quick commands as later slices add them.
 // It lives outside every Project (by default next to the tsnet state) and is written atomically:
 // a reader sees the old file or the new one, never half of either.
 package config
@@ -16,7 +16,7 @@ import (
 
 // Version is the file format this build writes. A file with a higher version is refused, so an
 // older Console never drops what a newer one stored.
-const Version = 2
+const Version = 3
 
 // File is the whole config file.
 type File struct {
@@ -28,6 +28,8 @@ type File struct {
 type Projects struct {
 	Added  []string `json:"added"`
 	Hidden []string `json:"hidden"`
+	// Pinned Projects list first (version 3; an older Console would drop them, so it refuses the file).
+	Pinned []string `json:"pinned"`
 	// Version 2 also held "spawn" (Remote Control's spawn mode per Project); it is no longer read,
 	// since a Claude session's folder or worktree is chosen when it starts.
 }
@@ -35,6 +37,7 @@ type Projects struct {
 func (f File) clone() File {
 	f.Projects.Added = slices.Clone(f.Projects.Added)
 	f.Projects.Hidden = slices.Clone(f.Projects.Hidden)
+	f.Projects.Pinned = slices.Clone(f.Projects.Pinned)
 	return f
 }
 
@@ -115,6 +118,9 @@ func writeAtomic(path string, f File) error {
 	}
 	if f.Projects.Hidden == nil {
 		f.Projects.Hidden = []string{}
+	}
+	if f.Projects.Pinned == nil {
+		f.Projects.Pinned = []string{}
 	}
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {

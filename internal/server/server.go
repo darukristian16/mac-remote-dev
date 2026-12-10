@@ -96,6 +96,8 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /api/projects", s.listProjects)
 	mux.HandleFunc("POST /api/projects", s.changeProjects(func(p *projects.Service, path string) (projects.List, error) { return p.Add(path) }))
 	mux.HandleFunc("POST /api/projects/hide", s.changeProjects(func(p *projects.Service, path string) (projects.List, error) { return p.Hide(path) }))
+	mux.HandleFunc("POST /api/projects/pin", s.changeProjects(func(p *projects.Service, path string) (projects.List, error) { return p.Pin(path) }))
+	mux.HandleFunc("POST /api/projects/unpin", s.changeProjects(func(p *projects.Service, path string) (projects.List, error) { return p.Unpin(path) }))
 	mux.HandleFunc("POST /api/projects/show", s.changeProjects(func(p *projects.Service, path string) (projects.List, error) { return p.Show(path) }))
 	mux.HandleFunc("GET /api/sessions", s.listSessions)
 	mux.HandleFunc("POST /api/sessions", s.startSession)

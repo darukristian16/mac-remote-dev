@@ -14,10 +14,11 @@ import (
 )
 
 type project struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Path  string `json:"path"`
-	Added bool   `json:"added"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Added  bool   `json:"added"`
+	Pinned bool   `json:"pinned"`
 }
 
 type list struct {
@@ -281,7 +282,7 @@ func TestConfigIsWrittenAtomicallyAndNeverInsideAProject(t *testing.T) {
 	}
 	b, err := os.ReadFile(c.Config)
 	must(t, err)
-	if !bytes.Contains(b, []byte(`"version": 2`)) {
+	if !bytes.Contains(b, []byte(`"version": 3`)) {
 		t.Errorf("config has no version: %s", b)
 	}
 }
