@@ -11,4 +11,6 @@
 - [x] A cluster that takes no cell (a control, a filler) is drawn as nothing, as xterm draws it; a mark xterm does not know takes a cell of its own, as xterm gives it
 - Known limit: a character the browser draws with no width whatever the spacing (the soft hyphen, which xterm draws as a blank cell) and the Arabic number signs U+0600–0605 (drawn several cells wide) keep their natural width. Seen in no Claude output so far.
 
+Superseded (issue 30, 2026-12-10): `cellwidth.ts` is no longer generated from xterm's old table; it uses the rules of the graphemes add-on, and the generator script is gone.
+
 Spec: `.scratch/console/SPEC.md`.

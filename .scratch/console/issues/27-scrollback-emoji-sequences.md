@@ -11,4 +11,6 @@ What xterm gives (its Unicode "6", counted by code point, read back from xterm i
 - [x] Measure xterm for each (done: `@xterm/headless` fed tmux's real output) and put each cluster in exactly those cells: clusters (`Intl.Segmenter`) are counted by their code points' cells and spaced as one
 - [x] Playwright test with those lines, a marker after each, checked against xterm's cells; mutation-checked
 
+Superseded widths (issue 30, 2026-12-10): the terminal now counts as tmux does (an emoji is two cells), so the numbers above are history.
+
 Spec: `.scratch/console/SPEC.md`.
