@@ -8,6 +8,12 @@ export default defineConfig({
   reporter: [['list']],
   use: { ...devices['Pixel 7'], trace: 'retain-on-failure' },
   projects: [
-    { name: 'phone', use: { ...devices['Pixel 7'] } },
+    { name: 'phone', use: { ...devices['Pixel 7'] }, testIgnore: /\.desktop\.spec\.ts/ },
+    // A mouse and the page's own scrollbar (Chromium hides it by default in tests).
+    {
+      name: 'desktop',
+      testMatch: /\.desktop\.spec\.ts/,
+      use: { ...devices['Desktop Chrome'], viewport: { width: 1200, height: 700 }, launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } },
+    },
   ],
 });
