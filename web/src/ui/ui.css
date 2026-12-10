@@ -101,6 +101,19 @@ button.row-main:active { background: var(--surface-2); }
 .row-meta.mono { font: var(--t-code); }
 .row-trail { flex: none; padding-right: var(--s-3); }
 .row-text > .field-err { margin-top: var(--s-1); }
+/* a row that asks: the command and its answers on lines of their own, in line with the row's text */
+.row:has(> .ask) { flex-wrap: wrap; }
+.ask {
+  flex-basis: 100%; min-width: 0; display: flex; flex-direction: column; gap: var(--s-2);
+  padding: 0 var(--s-3) var(--s-3) calc(var(--s-5) + 22px + var(--s-4));
+}
+.ask-what { display: flex; flex-direction: column; gap: var(--s-2); }
+.ask-what > p { margin: 0; overflow-wrap: anywhere; }
+.ask-actions { display: flex; justify-content: flex-end; gap: var(--s-3); }
+/* a command to approve: whole, wrapped, never cut */
+.cmd { margin: 0; padding: var(--s-3); border-radius: var(--r-sm); background: var(--surface-2); font: var(--t-code); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* shown in the order it is stored: right-to-left letters cannot reorder what is approved */
+.cmd, .ask-folder { direction: ltr; unicode-bidi: bidi-override; }
 
 .kv { display: flex; justify-content: space-between; align-items: center; gap: var(--s-3); min-height: var(--s-8); }
 .kv > :first-child { color: var(--text-2); }

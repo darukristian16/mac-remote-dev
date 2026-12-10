@@ -60,6 +60,15 @@ Four statuses, each a shape, a colour and a word. Shapes are a small **custom SV
 - **Icons follow the same shapes.** A failure (Home's crash card, an inline error) uses `octagon-x`; `triangle-alert` is only ever "needs attention". Other Home cards show their topic icon (disk, Quick command, Tailscale) tinted by status, and their title and body say the outcome in words ("41 passed, 1 failed").
 - When a status changes while on screen, its shape **pulses once** (scale 1 → 1.6 → 1, 600ms) and holds steady.
 
+## A row that asks
+
+A Claude session waiting to run a command shows it under its row, in line with the row's text, on the board and on its Project's screen.
+
+- "Asks to run in `<folder>`:", then the **whole command** in a monospace block on `--surface-2`: wrapped, never cut, and drawn strictly left to right so right-to-left letters cannot reorder it. Claude's description of it is not shown.
+- **Deny** and **Allow**, right-aligned, both secondary buttons. Deny is one tap; Allow opens a sheet ("Allow this command?") that shows the folder and command again above one primary **Allow**.
+- Both are disabled for half a second after they appear, and while the Host is unreachable. The tapped one shows a spinner.
+- A refused answer says why under the row. A session that needs you but cannot be answered here (and has no Terminal screen) says "Answer in the terminal on the Host."
+
 ## Type
 
 IBM Plex Sans and IBM Plex Mono, bundled with the executable (Latin subset, woff2). Plex's digits are tabular by default, so ports, percentages and sizes line up in columns without any feature switch.

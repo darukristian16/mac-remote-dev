@@ -21,6 +21,7 @@ import { closeSheet, openSheet, push } from './nav';
 import { loadProjects, projectList, type Project } from './projects';
 import { Store, useStore } from './store';
 import { lastTermSize } from './termsize';
+import { AskBlock, useAnswer, type Ask } from './ask';
 import { cells, pieces } from './cellwidth';
 
 export type SessionStatus = 'working' | 'needs_you' | 'done' | 'failed' | 'ended';
@@ -37,6 +38,8 @@ export interface Session {
   /** What it is doing, waits on, or last said: one line. */
   detail?: string;
   changed: string;
+  /** The command it waits to run, while the owner can answer from here. */
+  ask?: Ask;
 }
 interface SessionList { sessions: Session[]; session?: Session }
 
@@ -62,7 +65,7 @@ export function useSessions(): Session[] | null {
   return list;
 }
 
-function reasonOf(e: unknown): string {
+export function reasonOf(e: unknown): string {
   return e instanceof ApiError || e instanceof Error ? e.message : String(e);
 }
 
@@ -110,12 +113,15 @@ function useMinuteTick() {
 /**
  * One session: its title, Session status with mode and age, and what it is doing or last said. A
  * running session the Console started opens its Terminal screen and can be ended; others only show.
+ * While it waits to run a command, the command shows under it with Deny and Allow.
  */
 function SessionRow({ x, title }: { x: Session; title: string }) {
   const online = useHostReachable();
   // An ended session of a Project (listed or hidden) can be resumed.
   const resumable = x.status === 'ended' && !!projectOf(x);
   const r = useResume(x.project, x.id);
+  const answer = useAnswer(x.id);
+  const asking = x.ask ? { ...x, ask: x.ask } : undefined;
   // Inside a button (a row that opens) the text is phrasing content; otherwise a div, as on Hidden projects.
   const Text = opens(x) ? 'span' : 'div';
   const st = STATUS[x.status] ?? STATUS.done;
@@ -130,8 +136,11 @@ function SessionRow({ x, title }: { x: Session; title: string }) {
       <Text class="row-text">
         <span class="row-title ellip">{title}</span>
         <span class="row-meta"><StatusLabel status={st.shape} word={meta ? `${st.word} · ${meta}` : st.word} pulse={pulse} key={x.status} /></span>
-        {x.detail && <span class="row-meta ellip">{x.detail}</span>}
+        {/* While the command shows below, Claude's one-line description of it does not. */}
+        {x.detail && !x.ask && <span class="row-meta ellip">{x.detail}</span>}
+        {x.status === 'needs_you' && !x.owned && !x.ask && <span class="row-meta">Answer in the terminal on the Host.</span>}
         {r.err && <FieldError reason={r.err} />}
+        {answer.err && (!x.ask || x.ask.id === answer.ask) && <FieldError reason={answer.err} />}
       </Text>
     </>
   );
@@ -149,6 +158,7 @@ function SessionRow({ x, title }: { x: Session; title: string }) {
         </span>
       )}
       {resumable && <span class="row-trail"><ResumeButton r={r} title={title} online={online} /></span>}
+      {asking && <AskBlock x={asking} title={title} answer={answer} />}
     </div>
   );
 }
