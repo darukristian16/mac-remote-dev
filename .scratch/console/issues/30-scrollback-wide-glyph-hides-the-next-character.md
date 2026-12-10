@@ -4,7 +4,7 @@
 
 **Blocked by:** 27
 
-**Status:** in review (2026-12-10); the Phone check is left
+**Status:** done (2026-12-10)
 
 Cause: the terminal counted cells with xterm's old table (most emoji one cell), while tmux, which lays the text out, and the Phone's font give them two. Measured on the Phone: every colour emoji is drawn 2.08 cells wide; tmux 3.8 gives each of them 2. The live terminal had the same overlap, and tmux's redraws came out garbled.
 
@@ -12,6 +12,6 @@ Decided (owner): xterm's graphemes add-on (`@xterm/addon-unicode-graphemes` 0.4.
 
 - [x] Measure the glyph widths on the Phone and the live terminal's drawing of the same line
 - [x] A rule that shows every character, tested with a line like `[✅ 👨‍👩‍👧 🇯🇵 が 👍🏽 ❤️]` where the `]` must be visible (each emoji has the cells to be drawn in; the test allows 1.5px, and the Phone draws it 0.5px wider than two cells)
-- [ ] Phone: the line above, `]` visible
+- [x] Phone: the line above, `]` visible (in Scrollback; the live terminal was not looked at on the Phone)
 
 Spec: `.scratch/console/SPEC.md`.
