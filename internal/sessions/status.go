@@ -62,6 +62,7 @@ type track struct {
 	refusal    string          // why an outside session cannot open, once checked; empty if it can
 	checked    bool            // whether refusal has been worked out for the current pane
 	unread     bool            // tmux could not be read for the current pane: try again only in the full check
+	viewHeld   time.Time       // until then, Open refuses with whyViewMade and runs no tmux (holdView)
 	next       string          // the outside row /clear started in this one's pane
 	// The halves of a /clear heard from this outside row and not yet paired: when its SessionEnd said
 	// reason "clear", and when its SessionStart said source "clear".
@@ -493,7 +494,7 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 		}
 		gone, probed, why := false, false, ""
 		if j.probe {
-			gone, why, probed = s.probePane(ctx, j.serv, j.pane)
+			gone, why, probed = s.probePane(ctx, j.t, j.serv, j.pane)
 		}
 		interrupted := false
 		s.mu.Lock()
@@ -557,9 +558,9 @@ func (t *track) opening(why string) (news bool) {
 	return news
 }
 
-// probePane looks at an outside session's pane: whether Claude left it, and why it cannot open if so.
-// probed is false when nothing could be learned; what we know stays.
-func (s *Supervisor) probePane(ctx context.Context, server, pane string) (gone bool, why string, probed bool) {
+// probePane looks at t's pane: whether Claude left it, and why it cannot open if so. probed is false
+// when nothing could be learned; what we know stays.
+func (s *Supervisor) probePane(ctx context.Context, t *track, server, pane string) (gone bool, why string, probed bool) {
 	switch s.serverRefusal(server) {
 	case whyLeft:
 		return true, whyLeft, true // its socket is gone: the server stopped, the pane with it
@@ -573,7 +574,16 @@ func (s *Supervisor) probePane(ctx context.Context, server, pane string) (gone b
 	if f.left() {
 		return true, whyLeft, true
 	}
-	return false, s.refusal(server, f), true
+	why = s.refusal(server, f)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case why == whyConsoleView && s.inItsView(t, server, pane, f):
+		why = "" // the owner ended their session: Claude runs on in t's own open view
+	case why == "" && s.o.Now().Before(t.viewHeld):
+		why = whyViewMade
+	}
+	return false, why, true
 }
 
 // tailBytes is how much of a transcript's end is read to find its last entry.

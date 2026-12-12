@@ -50,6 +50,15 @@ const (
 	whyViewShut = "The view was closed in tmux"
 )
 
+// whyViewMade is why an Open is refused when tmux made the view other than asked: a hook in the
+// owner's tmux config (session-created, after-new-session) added a window to it, or an option removed
+// it. The board shows it for viewHold, and Open runs no tmux meanwhile: the page tries again every
+// few seconds, and each view made would run that hook again.
+const whyViewMade = "A hook or option in your tmux config changes new sessions, so a view cannot show Claude alone"
+
+// viewHold is how long whyViewMade holds after a view came out wrong.
+const viewHold = time.Minute
+
 // tagView is the session option that tags a view as the Console's. Only a tagged session is ever
 // removed as a view: the owner may name a session cv-… too.
 const tagView = "@console-view"
@@ -174,19 +183,15 @@ func (s *Supervisor) OpenView(ctx context.Context, id string) (View, <-chan stru
 	if why := s.serverRefusal(server); why != "" {
 		return View{}, nil, refused(why)
 	}
+	s.mu.Lock()
+	held := s.o.Now().Before(t.viewHeld)
+	s.mu.Unlock()
+	if held {
+		return View{}, nil, refused(whyViewMade) // a view came out wrong just now: make none
+	}
 	f, ok := s.inspect(ctx, server, pane)
 	if !ok {
 		return View{}, nil, errors.New("tmux could not be read")
-	}
-	why := s.refusal(server, f)
-	s.mu.Lock()
-	news := t.pane == pane && t.server == server && t.opening(why)
-	s.mu.Unlock()
-	if news {
-		s.notify()
-	}
-	if why != "" {
-		return View{}, nil, refused(why)
 	}
 	rowID := row
 	if len(row) > 8 {
@@ -197,6 +202,22 @@ func (s *Supervisor) OpenView(ctx context.Context, id string) (View, <-chan stru
 		v.Server = server
 	}
 	key := viewKey(v)
+	why := s.refusal(server, f)
+	s.mu.Lock()
+	// The owner ended their session while this session's view was open: Claude runs on in that view,
+	// which a new open shares. Never a view nobody counts: removing it would end Claude.
+	inView := why == whyConsoleView && s.inItsView(t, server, pane, f)
+	if inView {
+		why = ""
+	}
+	news := t.pane == pane && t.server == server && t.opening(why)
+	s.mu.Unlock()
+	if news {
+		s.notify()
+	}
+	if why != "" {
+		return View{}, nil, refused(why)
+	}
 
 	s.viewMu.Lock()
 	defer s.viewMu.Unlock()
@@ -213,6 +234,8 @@ func (s *Supervisor) OpenView(ctx context.Context, id string) (View, <-chan stru
 		return View{}, nil, refused(whyTurnsOff)
 	case u != nil && u.t != t:
 		return View{}, nil, refused(whyTaken) // never hand out another session's view
+	case inView && (u == nil || u.pane != pane || u.srv != server):
+		return View{}, nil, refused(whyConsoleView) // its view went meanwhile: Claude with it
 	case u != nil && (u.pane != pane || u.srv != server):
 		// The session moved to another pane: its old view goes, and its users are told.
 		s.mu.Lock()
@@ -235,6 +258,9 @@ func (s *Supervisor) OpenView(ctx context.Context, id string) (View, <-chan stru
 	if u == nil || !exists {
 		// A new view, or one tmux removed when its last client left: (re)make it, locked.
 		if err := s.makeView(tctx, v, f); err != nil {
+			if errors.Is(err, ErrRefused) {
+				s.holdView(t, server, pane)
+			}
 			return View{}, nil, err
 		}
 	}
@@ -459,6 +485,9 @@ func (s *Supervisor) makeView(ctx context.Context, v View, f paneFacts) error {
 	target := "=" + v.Name + ":"
 	args := append([]string{"new-session", "-d", "-s", v.Name}, viewHolder...)
 	args = append(args, ";",
+		// A global destroy-unattached on (the owner's config) would remove the view at once; the
+		// client-attached hook turns it on.
+		"set-option", "-t", target, "destroy-unattached", "off", ";",
 		"set-option", "-t", target, tagView, "1", ";",
 		"set-option", "-t", target, "status", "off", ";",
 		"set-option", "-t", target, "prefix", "None", ";",
@@ -470,7 +499,44 @@ func (s *Supervisor) makeView(ctx context.Context, v View, f paneFacts) error {
 		s.killView(ctx, v)
 		return err
 	}
+	// The owner's hooks ran as tmux made the session (session-created, after-new-session): the view
+	// must still be there with Claude's window as its only one. Any other window is the view's alone,
+	// so removing the view removes nothing of the owner's.
+	out, err := s.tmuxOn(ctx, v.Server, "display-message", "-p", "-t", target, "#{session_name}\t#{session_windows}\t#{window_id}")
+	if got := strings.TrimRight(out, "\r\n"); err != nil || got != v.Name+"\t1\t"+f.WindowID {
+		s.killView(ctx, v)
+		if err != nil && !strings.Contains(err.Error(), "can't find session") {
+			return err
+		}
+		return refused(whyViewMade)
+	}
 	return nil
+}
+
+// holdView makes Open refuse t with whyViewMade, and the board show it, for viewHold.
+func (s *Supervisor) holdView(t *track, server, pane string) {
+	s.mu.Lock()
+	t.viewHeld = s.o.Now().Add(viewHold)
+	news := t.pane == pane && t.server == server && t.opening(whyViewMade)
+	s.mu.Unlock()
+	if news {
+		s.notify()
+	}
+}
+
+// inItsView reports whether f, a pane whose only session is a view, is in the view counted for t on
+// that pane: the owner ended their session while it was open, and Claude runs on there. Called with
+// s.mu held.
+func (s *Supervisor) inItsView(t *track, server, pane string, f paneFacts) bool {
+	if !f.View {
+		return false
+	}
+	for _, u := range s.views {
+		if u.v.Name == f.Session && u.t == t && u.pane == pane && u.srv == server {
+			return true
+		}
+	}
+	return false
 }
 
 // viewState reports whether a session named like the view v is there and whether it is a view (tagged
@@ -540,11 +606,16 @@ func (s *Supervisor) viewCheck(ctx context.Context, u *viewUse) (bool, ViewEnd) 
 		return false, ClaudeLeft // not ours to run any more; the board says so, and the view is swept later
 	}
 	out, err := s.tmuxOn(ctx, u.v.Server, "display-message", "-p", "-t", "="+u.v.Name+":",
-		"#{session_name}\t#{"+tagView+"}\t#{pane_id}\t#{window_panes}\t#{pane_dead}\t#{pane_current_command}")
-	if f := strings.Split(strings.TrimRight(out, "\r\n"), "\t"); err == nil && len(f) == 6 && f[0] == u.v.Name && f[1] != "" {
-		pane, panes, dead, cmd := f[2], f[3], f[4], f[5]
+		"#{session_name}\t#{"+tagView+"}\t#{pane_id}\t#{window_panes}\t#{pane_dead}\t#{pane_current_command}\t#{session_windows}")
+	if f := strings.Split(strings.TrimRight(out, "\r\n"), "\t"); err == nil && len(f) == 7 && f[0] == u.v.Name && f[1] != "" {
+		pane, panes, dead, cmd, windows := f[2], f[3], f[4], f[5], f[6]
 		switch {
-		case pane != u.pane || panes != "1":
+		case pane != u.pane || panes != "1" || windows != "1":
+			// Another pane or window is in the view (the owner split Claude's window, or moved or made
+			// a window in the view): unless Claude has left its own pane, it may open again.
+			if c, ok := s.inspect(ctx, u.srv, u.pane); ok && c.left() {
+				return true, ClaudeLeft
+			}
 			return true, NotClaudeOnly
 		case dead == "1" || atShell(cmd):
 			return true, ClaudeLeft

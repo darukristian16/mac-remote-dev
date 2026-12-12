@@ -1354,8 +1354,9 @@ func TestViewGoesWithClaudesWindowAtOnce(t *testing.T) {
 }
 
 // The owner ends their own session while the view is open: Claude's window is then the view's alone,
-// and Claude runs on in it until the Phone leaves. Meanwhile the pane is in a view only, which another
-// device cannot open.
+// and Claude runs on in it until the Phone leaves. The session's row can still open, sharing that view
+// (a second device); a view nobody counts (another Console's) is never opened or removed, which would
+// end Claude.
 func TestClaudeRunsOnInTheViewAfterTheOwnerKillsTheirSession(t *testing.T) {
 	sock, run := newServer(t)
 	pane := ownerSession(run, "sleep 600")
@@ -1375,13 +1376,156 @@ func TestClaudeRunsOnInTheViewAfterTheOwnerKillsTheirSession(t *testing.T) {
 		t.Fatalf("Claude's pane: %q", got)
 	}
 	f, ok := s.inspect(ctx, sock, pane)
-	if !ok || !f.View || f.Session != v.Name || s.refusal(sock, f) != whyConsoleView {
+	if !ok || !f.View || f.Session != v.Name {
 		t.Fatalf("the pane read as %+v", f)
+	}
+	s.check(ctx, true)
+	if x := board(t, s, fixtureID); !x.Openable || x.Why != "" {
+		t.Fatalf("the row: %+v", x)
+	}
+
+	other, _ := viewSupervisor(t) // another Console: the view is not one it counts
+	hookFrom(t, other, sock, pane)
+	if _, _, err := other.OpenView(ctx, fixtureID); !errors.Is(err, ErrRefused) || err.Error() != whyConsoleView {
+		t.Fatalf("another Console: %v", err)
+	}
+	other.check(ctx, true)
+	if x := board(t, other, fixtureID); x.Openable || x.Why != whyConsoleView {
+		t.Fatalf("another Console's row: %+v", x)
+	}
+
+	second, _, err := s.OpenView(ctx, fixtureID) // a second device
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Name != v.Name {
+		t.Fatalf("a second view %s beside %s", second.Name, v.Name)
+	}
+	s.CloseView(ctx, second)
+	if !hasSession(run, v.Name) || run("display-message", "-p", "-t", pane, "#{pane_dead}") != "0" {
+		t.Fatal("closing the second open ended the view")
 	}
 	s.CloseView(ctx, v)
 	if strings.Contains(run("list-panes", "-a", "-F", "#{pane_id}"), pane) {
 		t.Fatal("Claude's pane outlived the view it was left in")
 	}
+}
+
+// A hook in the owner's tmux config that adds a window to a new session (session-created) would put
+// that window in the view, and the Phone could draw it: the view is removed as soon as it is made, the
+// owner is told why, and Open makes no view again for viewHold (the page tries every few seconds, and
+// each view would run the hook again).
+func TestAViewTheOwnersHooksChangeIsRefusedForAWhile(t *testing.T) {
+	for _, hook := range []string{"new-window -d sleep 600", "new-window sleep 600"} {
+		t.Run(hook, func(t *testing.T) {
+			sock, run := newServer(t)
+			pane := ownerSession(run, "sleep 600")
+			run("set-hook", "-g", "session-created", hook)
+			s, _ := viewSupervisor(t)
+			c := &clock{t: time.Now()}
+			s.o.Now = c.now
+			hookFrom(t, s, sock, pane)
+			before := layout(run)
+			ctx := context.Background()
+			if _, _, err := s.OpenView(ctx, fixtureID); !errors.Is(err, ErrRefused) || err.Error() != whyViewMade {
+				t.Fatalf("err = %v, want %q", err, whyViewMade)
+			}
+			if got := views(run); got != nil {
+				t.Fatalf("left behind: %v", got)
+			}
+			if got := layout(run); got != before {
+				t.Fatalf("the owner's tmux changed:\n%s\nwas:\n%s", got, before)
+			}
+			if x := board(t, s, fixtureID); x.Openable || x.Why != whyViewMade {
+				t.Fatalf("the row: %+v", x)
+			}
+			// Held: no view is made, even once the hook is gone, and the board keeps the reason.
+			run("set-hook", "-gu", "session-created")
+			if _, _, err := s.OpenView(ctx, fixtureID); err == nil || err.Error() != whyViewMade {
+				t.Fatalf("held: err = %v", err)
+			}
+			s.check(ctx, true)
+			if x := board(t, s, fixtureID); x.Openable || x.Why != whyViewMade {
+				t.Fatalf("held: the row: %+v", x)
+			}
+			c.add(viewHold)
+			v, _, err := s.OpenView(ctx, fixtureID)
+			if err != nil {
+				t.Fatalf("after the hold: %v", err)
+			}
+			s.CloseView(ctx, v)
+		})
+	}
+}
+
+// destroy-unattached on in the owner's config would remove the view the moment it is made: the view
+// turns it off for itself until a client attaches, and goes with its last client.
+func TestAGlobalDestroyUnattachedLeavesTheViewUntilItsClientLeaves(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	for _, own := range []string{"=base:", "=odoo-dev:"} { // as an attached client keeps them
+		run("set-option", "-t", own, "destroy-unattached", "off")
+	}
+	run("set-option", "-g", "destroy-unattached", "on")
+	s, _ := viewSupervisor(t)
+	hookFrom(t, s, sock, pane)
+	v, left, err := s.OpenView(context.Background(), fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5*s.o.ViewPoll + 100*time.Millisecond)
+	if !hasSession(run, v.Name) || isClosed(left) {
+		t.Fatal("the view went before anyone attached")
+	}
+	c := attach(t, sock, v.Name)
+	eventually(t, 3*time.Second, "view attached", func() bool { return attached(run, v.Name) })
+	_ = c.cmd.Process.Kill()
+	eventually(t, 3*time.Second, "the view went with its last client", func() bool { return !hasSession(run, v.Name) })
+	if got := run("list-panes", "-t", "=odoo-dev:claude", "-F", "#{pane_id}"); got != pane {
+		t.Fatalf("Claude's pane: %q", got)
+	}
+}
+
+// A window the owner makes in the view or moves into it is the view's: the Phone would show it, so the
+// view closes, for the page to try again on a new one; the window goes with the old view. If Claude's
+// own window has closed meanwhile, Claude has left.
+func TestAViewWithAnotherWindowCloses(t *testing.T) {
+	t.Run("a window made in the view", func(t *testing.T) {
+		s, run, _, v, left := openOn(t, "sleep 600")
+		run("new-window", "-d", "-t", "="+v.Name+":", "sleep", "600")
+		closesSoon(t, s, run, v, left)
+		if got := v.Ended(); got != NotClaudeOnly {
+			t.Fatalf("ended %v, want NotClaudeOnly", got)
+		}
+		nv, _, err := s.OpenView(context.Background(), fixtureID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := run("display-message", "-p", "-t", "="+nv.Name+":", "#{session_windows}"); got != "1" {
+			t.Fatalf("the new view has %s windows", got)
+		}
+		s.CloseView(context.Background(), nv)
+	})
+	t.Run("Claude's window closed, another left in the view", func(t *testing.T) {
+		sock, run := newServer(t)
+		pane := ownerSession(run, "sleep 600")
+		s, _ := viewSupervisor(t)
+		quietWatcher(s)
+		hookFrom(t, s, sock, pane)
+		v, _, err := s.OpenView(context.Background(), fixtureID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run("move-window", "-s", "=odoo-dev:shell", "-t", "="+v.Name+":")
+		run("kill-window", "-t", "=odoo-dev:claude")
+		s.mu.Lock()
+		u := s.views[viewKey(v)]
+		s.mu.Unlock()
+		if end, why := s.viewCheck(context.Background(), u); !end || why != ClaudeLeft {
+			t.Fatalf("viewCheck: %v %v, want true ClaudeLeft", end, why)
+		}
+		s.CloseView(context.Background(), v)
+	})
 }
 
 // A view's pane is in the owner's session too, and tmux may name either for it: the pane reads as the
@@ -1403,7 +1547,7 @@ func TestAPaneInAViewReadsAsTheOwners(t *testing.T) {
 		t.Fatalf("the pane is not in two sessions:\n%s", got)
 	}
 	if got := run("display-message", "-p", "-t", pane, "#{session_name}"); got != v.Name {
-		t.Logf("tmux names %s for the pane: the test does not see the case it is for", got)
+		t.Skipf("tmux names %s for the pane: the test does not see the case it is for", got)
 	}
 	f, ok := s.inspect(ctx, sock, pane)
 	if !ok || f.View || f.Session != "odoo-dev" {
