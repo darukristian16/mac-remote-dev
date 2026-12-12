@@ -6,6 +6,7 @@ package server_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/darukristian16/mac-remote-dev/internal/local"
 	"github.com/darukristian16/mac-remote-dev/internal/testkit"
 )
 
@@ -283,5 +285,73 @@ func TestTerminalAttachesToAnOutsideSessionOnTheConsolesServer(t *testing.T) {
 	readUntil(t, ctx, ws, "HELLO")
 	if got := log(); !strings.Contains(got, "-u attach-session -t =cv-") {
 		t.Fatalf("not attached without -S:\n%s", got)
+	}
+}
+
+// closeOf reads ws until it closes and says how it was closed.
+func closeOf(t *testing.T, ctx context.Context, ws *websocket.Conn) websocket.CloseError {
+	t.Helper()
+	for {
+		_, _, err := ws.Read(ctx)
+		if err == nil {
+			continue
+		}
+		var ce websocket.CloseError
+		if !errors.As(err, &ce) {
+			t.Fatalf("not closed by the Console: %v", err)
+		}
+		return ce
+	}
+}
+
+// openTerminal attaches a terminal to id and waits until typing reaches its pane.
+func openTerminal(t *testing.T, ctx context.Context, c *testkit.Console, id string) *websocket.Conn {
+	t.Helper()
+	ws := dialTerminal(t, c, id, testkit.Phone, "")
+	must(t, ws.Write(ctx, websocket.MessageText, []byte(`{"cols":100,"rows":30}`)))
+	must(t, ws.Write(ctx, websocket.MessageBinary, []byte("hello\r")))
+	readUntil(t, ctx, ws, "HELLO")
+	return ws
+}
+
+// When the owner splits Claude's window, the new pane is the view's active one: the terminal closes
+// for the page to try again, with the reason the board gives, and the view goes.
+func TestTerminalClosesWhenAnotherPaneTakesClaudesWindow(t *testing.T) {
+	c, _, run, pane := outsideConsole(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ws := openTerminal(t, ctx, c, hookSessionID)
+	run("split-window", "-t", pane, "sleep 600")
+	ce := closeOf(t, ctx, ws)
+	if ce.Code != websocket.StatusTryAgainLater || ce.Reason != "Claude shares its window with other panes" {
+		t.Fatalf("closed with %d %q", ce.Code, ce.Reason)
+	}
+	waitFor(t, func() bool { return len(viewsOf(run)) == 0 })
+}
+
+// Console off removes the view but Claude runs on in the owner's tmux: the page is told the Console
+// turned off (4001), not that the session ended. A session the Console started does end: 4000.
+func TestConsoleOffClosesAnOutsideTerminalAsTurnedOff(t *testing.T) {
+	c, _, run, _ := outsideConsole(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	code, own, msg := startSession(t, c, canon(t, filepath.Join(c.Home, "dev/projects/app")), false)
+	if code != 200 {
+		t.Fatalf("start: %d %s", code, msg)
+	}
+	mine := dialTerminal(t, c, own.ID, testkit.Phone, "")
+	must(t, mine.Write(ctx, websocket.MessageText, []byte(`{"cols":100,"rows":30}`)))
+	ws := openTerminal(t, ctx, c, hookSessionID)
+
+	must(t, local.Off(ctx, c.HookSocket))
+	if ce := closeOf(t, ctx, ws); ce.Code != 4001 || ce.Reason != "The Console turned off." {
+		t.Fatalf("outside terminal closed with %d %q, want 4001", ce.Code, ce.Reason)
+	}
+	if ce := closeOf(t, ctx, mine); ce.Code != 4000 {
+		t.Fatalf("the Console's own terminal closed with %d %q, want 4000", ce.Code, ce.Reason)
+	}
+	waitFor(t, func() bool { return len(viewsOf(run)) == 0 })
+	if !strings.Contains(run("list-sessions", "-F", "#{session_name}"), "odoo-dev") {
+		t.Fatal("Console off ended the owner's session")
 	}
 }

@@ -22,6 +22,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/darukristian16/mac-remote-dev/internal/caller"
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
@@ -599,7 +601,7 @@ func (s *srv) sessionTerminal(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	tmux := s.cfg.Programs[hostprog.Tmux]
 	if x, ok := s.cfg.Sessions.Get(id); ok {
-		terminal.Attach(w, r, tmux, "", x.Tmux, nil)
+		terminal.Attach(w, r, tmux, "", x.Tmux, nil, nil)
 		return
 	}
 	// Not one the Console runs: a session started in tmux elsewhere opens through a view. The view's
@@ -628,7 +630,21 @@ func (s *srv) sessionTerminal(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		s.cfg.Sessions.CloseView(ctx, v)
 	}()
-	terminal.Attach(w, r, tmux, v.Server, v.Name, left)
+	terminal.Attach(w, r, tmux, v.Server, v.Name, left, func() terminal.End { return viewEnd(v.Ended()) })
+}
+
+// viewEnd is how a terminal on a view closes once the view was closed under it. Claude gone is a
+// session that ended (4000). Another pane in Claude's place closes for the page to try again: a new
+// open is judged afresh, and refused while it lasts. Console off says so (4001): Claude runs on in
+// the owner's tmux.
+func viewEnd(e sessions.ViewEnd) terminal.End {
+	switch e {
+	case sessions.NotClaudeOnly:
+		return terminal.End{Code: websocket.StatusTryAgainLater, Reason: e.String()}
+	case sessions.ConsoleOff:
+		return terminal.End{Code: terminal.Off, Reason: e.String()}
+	}
+	return terminal.End{Code: terminal.Ended, Reason: "session ended"}
 }
 
 // sameOrigin is the rule coder/websocket's Accept applies by default: no Origin, or one whose host is

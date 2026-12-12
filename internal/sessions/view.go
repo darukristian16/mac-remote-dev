@@ -1,16 +1,21 @@
 package sessions
 
 // Views (issue 24): a Claude session started in tmux elsewhere opens as a Terminal screen through a
-// view, a tmux session cv-<id8> grouped with the pane's session on the pane's own tmux server. The
-// view shows Claude's window and nothing else: its keys are locked (no prefix, no root table), so a
-// binding in the owner's tmux.conf cannot move it, and keys reach Claude unchanged. The current
-// window is per session, so nothing on the owner's side is selected or moved. Measured on tmux 3.8.
+// view, a tmux session cv-<id8> grouped with the pane's session on the pane's own tmux server, and
+// tagged as the Console's (@console-view). The view shows Claude's pane and nothing else: its keys are
+// locked (no prefix, no root table), so a binding in the owner's tmux.conf cannot move it, and keys
+// reach Claude unchanged. The current window is per session, so nothing on the owner's side is
+// selected or moved. What the owner does can still change what the view shows: the view goes at once
+// when Claude's window closes (its own hook), and within ViewPoll when its active pane is no longer
+// Claude's (a split, another pane selected, a window swapped in). Measured on tmux 3.8.
 
 import (
 	"context"
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -39,7 +44,24 @@ const (
 	whyBadID    = "This session's id cannot name a view"
 	whyTaken    = "Another session's view has this name"
 	whyTurnsOff = "The Console is turning off."
+	whyNotView  = "A tmux session of the owner's has this view's name"
 )
+
+// tagView is the session option that tags a view as the Console's. Only a tagged session is ever
+// removed as a view: the owner may name a session cv-… too.
+const tagView = "@console-view"
+
+// viewNames is what a view's name can be: cv- and at most 8 characters of a session id. It goes into
+// tmux command strings (hooks, if-shell), so it must never hold a space, quote or semicolon.
+var viewNames = regexp.MustCompile(`^cv-[0-9A-Za-z-]{1,8}$`)
+
+// sessionID is a tmux session id, as list-sessions gives it.
+var sessionID = regexp.MustCompile(`^\$[0-9]+$`)
+
+// ViewPoll is how often an open view is checked by default (Options.ViewPoll): the longest the
+// owner's other pane can show on the Phone after a split, another pane selected or a window swapped
+// in, and a shell Claude was typed into after Claude was killed.
+const ViewPoll = 200 * time.Millisecond
 
 // viewTable is the key table a view uses. It has no bindings and needs none: a client's key table is
 // made when it is first used, and a key not found in the session's own key-table goes to the pane
@@ -72,7 +94,8 @@ type viewUse struct {
 	pane     string
 	users    int           // OpenView calls not yet closed
 	live     int           // OpenView calls whose context has not ended
-	left     chan struct{} // closed when Claude has left
+	left     chan struct{} // closed when the view was closed under its users (leave)
+	end      ViewEnd       // why; written once, before left is closed
 	once     sync.Once
 	watching bool               // a watcher runs and has not been told to stop
 	stop     context.CancelFunc // tells the current watcher to stop
@@ -80,14 +103,65 @@ type viewUse struct {
 	opens    map[*viewOpen]bool // the opens not yet closed
 }
 
+// ViewEnd is why a view was closed under its users.
+type ViewEnd int
+
+const (
+	// ClaudeLeft: its pane is gone, dead or back at a shell, Claude's session ended other than by
+	// /clear, or the session moved to another pane.
+	ClaudeLeft ViewEnd = iota
+	// NotClaudeOnly: another pane became the view's active one (the owner split Claude's window,
+	// selected another pane of it, or swapped another window into its place). Claude may still run:
+	// a new Open is judged again.
+	NotClaudeOnly
+	// ConsoleOff: the Console turned off. Claude runs on in the owner's tmux.
+	ConsoleOff
+)
+
+// String is the reason in words.
+func (e ViewEnd) String() string {
+	switch e {
+	case NotClaudeOnly:
+		return whyShared
+	case ConsoleOff:
+		return "The Console turned off."
+	}
+	return whyLeft
+}
+
+// Ended says why the view was closed under its users. It is ClaudeLeft until the channel OpenView
+// gave with v has closed.
+func (v View) Ended() ViewEnd {
+	if v.open == nil {
+		return ClaudeLeft
+	}
+	u := v.open.u
+	select {
+	case <-u.left:
+		return u.end // written before left was closed
+	default:
+		return ClaudeLeft
+	}
+}
+
 func viewKey(v View) string { return v.Server + "\x00" + v.Name }
+
+// leave tells u's users, once, that the view was closed under them, and why.
+func (u *viewUse) leave(why ViewEnd) {
+	u.once.Do(func() {
+		u.end = why
+		close(u.left)
+	})
+}
 
 // OpenView opens a running session the Console did not start, by its row's id or Claude's id: it
 // checks the pane again, makes the view (or counts one more user of it) and returns it with a
-// channel that is closed when Claude has left: the pane is gone or back at a shell. A SessionEnd
-// alone does not close it: /clear ends a session and starts the next in the same pane. Each OpenView
-// needs one CloseView. ctx bounds the open; once the contexts of all of a view's users have ended,
-// nobody watches it any more.
+// channel that is closed when the view is closed under its users; View.Ended says why. That is when
+// Claude has left (the pane is gone, dead or back at a shell, or a SessionEnd other than /clear's
+// came from it), when the view's active pane is no longer Claude's, or when the Console turns off.
+// /clear's SessionEnd does not close it: /clear starts the next session in the same pane. Each
+// OpenView needs one CloseView. ctx bounds the open; once the contexts of all of a view's users have
+// ended, nobody watches it any more.
 func (s *Supervisor) OpenView(ctx context.Context, id string) (View, <-chan struct{}, error) {
 	row, t, server, pane, err := s.outside(id)
 	if err != nil {
@@ -139,13 +213,16 @@ func (s *Supervisor) OpenView(ctx context.Context, id string) (View, <-chan stru
 		s.mu.Lock()
 		s.dropView(u)
 		s.mu.Unlock()
-		u.once.Do(func() { close(u.left) })
+		u.leave(ClaudeLeft)
 		s.killView(tctx, u.v)
 		u = nil
 	}
-	exists, err := s.viewExists(tctx, v)
+	exists, ours, err := s.viewState(tctx, v)
 	if err != nil {
 		return View{}, nil, err // tmux could not say: make nothing, remove nothing
+	}
+	if exists && !ours {
+		return View{}, nil, refused(whyNotView) // the owner's own session: never touched
 	}
 	if u == nil && exists {
 		s.killView(tctx, v) // one an earlier Console left behind
@@ -216,9 +293,10 @@ func (s *Supervisor) CloseView(ctx context.Context, v View) {
 	}
 }
 
-// SweepViews removes every view (a tmux session named cv-…) on the Console's own tmux server and on
-// the servers of the outside sessions it knows, and nothing else, and forgets the views it counted.
-// A view outlives its users only if the Console stopped before closing it.
+// SweepViews removes every view (a tmux session tagged as one) on the Console's own tmux server and on
+// the servers of the outside sessions it knows, and nothing else, and forgets the views it counted;
+// their users are told the Console turned off. A view outlives its users only if the Console stopped
+// before closing it.
 func (s *Supervisor) SweepViews(ctx context.Context) {
 	s.viewMu.Lock() // a view being made now is not swept between its list and its kill
 	defer s.viewMu.Unlock()
@@ -239,18 +317,19 @@ func (s *Supervisor) SweepViews(ctx context.Context) {
 	}
 	s.mu.Unlock()
 	for _, u := range dropped {
-		u.once.Do(func() { close(u.left) }) // whoever waits only on left is told
+		u.leave(ConsoleOff) // whoever waits only on left is told
 	}
 	for _, srv := range servers {
 		if s.viewRefusal(srv) != "" {
 			continue // never run tmux on a server that is not the owner's
 		}
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostTimeout)
-		out, err := s.tmuxOn(sctx, srv, "list-sessions", "-F", "#{session_name}")
+		// By its id: an id is never used again on a server, so the session killed is the one listed.
+		out, err := s.tmuxOn(sctx, srv, "list-sessions", "-F", "#{session_id}\t#{session_name}\t#{"+tagView+"}")
 		if err == nil {
-			for _, name := range strings.Split(strings.TrimSpace(out), "\n") {
-				if strings.HasPrefix(name, consoleViewName) {
-					s.killView(sctx, View{Server: srv, Name: name})
+			for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+				if f := strings.Split(l, "\t"); len(f) == 3 && f[2] != "" && sessionID.MatchString(f[0]) && viewNames.MatchString(f[1]) {
+					_, _ = s.tmuxOn(sctx, srv, "kill-session", "-t", f[0])
 				}
 			}
 		}
@@ -353,22 +432,29 @@ func (s *Supervisor) viewRefusal(server string) string {
 	return s.serverRefusal(server)
 }
 
-// makeView makes the view v of the pane f: grouped with its session, showing its window, keys locked.
-// destroy-unattached is set by a hook when a client attaches: set on a view nobody has attached yet,
-// it removes the view at once (measured, tmux 3.8). A view it made but could not lock is removed; a
-// session it could not make is not its own and is left.
+// makeView makes the view v of the pane f in one tmux command, which stops at the first that fails:
+// grouped with its session and tagged as the Console's (so no untagged view ever exists), showing its
+// window, keys locked. destroy-unattached is set by a hook when a client attaches: set on a view
+// nobody has attached yet, it removes the view at once. Last, once its window is selected, a hook on
+// the view alone removes it when its current window changes, which happens when Claude's window
+// closes (a grouped session then moves to another window) and not when the owner changes windows,
+// panes or sizes (measured, tmux 3.8). A view it made but could not finish is removed; a session it
+// could not make is not its own and is left.
 func (s *Supervisor) makeView(ctx context.Context, v View, f paneFacts) error {
-	if _, err := s.tmuxOn(ctx, v.Server, "new-session", "-d", "-t", "="+f.Session, "-s", v.Name); err != nil {
-		return err
+	if !viewNames.MatchString(v.Name) {
+		return errors.New("not a view name")
 	}
 	target := "=" + v.Name + ":"
 	_, err := s.tmuxOn(ctx, v.Server,
+		"new-session", "-d", "-t", "="+f.Session, "-s", v.Name, ";",
+		"set-option", "-t", target, tagView, "1", ";",
 		"set-option", "-t", target, "status", "off", ";",
 		"set-option", "-t", target, "prefix", "None", ";",
 		"set-option", "-t", target, "prefix2", "None", ";",
 		"set-option", "-t", target, "key-table", viewTable, ";",
 		"set-hook", "-t", target, "client-attached", "set-option -t "+target+" destroy-unattached on", ";",
-		"select-window", "-t", target+f.WindowID)
+		"select-window", "-t", target+f.WindowID, ";",
+		"set-hook", "-t", target, "session-window-changed", "kill-session -t ="+v.Name)
 	if err != nil {
 		s.killView(ctx, v)
 		return err
@@ -376,37 +462,45 @@ func (s *Supervisor) makeView(ctx context.Context, v View, f paneFacts) error {
 	return nil
 }
 
-// viewExists reports whether the view v is there; err is set when tmux could not say.
-func (s *Supervisor) viewExists(ctx context.Context, v View) (bool, error) {
-	_, err := s.tmuxOn(ctx, v.Server, "has-session", "-t", "="+v.Name)
-	if err == nil {
-		return true, nil
+// viewState reports whether a session named like the view v is there and whether it is a view (tagged
+// as the Console's); err is set when tmux could not say. tmux 3.8 answers display-message for a
+// session it cannot find with no session at all, so the name it gives back is compared.
+func (s *Supervisor) viewState(ctx context.Context, v View) (exists, ours bool, err error) {
+	out, err := s.tmuxOn(ctx, v.Server, "display-message", "-p", "-t", "="+v.Name+":", "#{session_name}\t#{"+tagView+"}")
+	if err != nil {
+		if msg := err.Error(); strings.Contains(msg, "can't find session") || strings.Contains(msg, "no such session") {
+			return false, false, nil
+		}
+		return false, false, err
 	}
-	if msg := err.Error(); strings.Contains(msg, "can't find session") || strings.Contains(msg, "no such session") {
-		return false, nil
+	name, tag, _ := strings.Cut(strings.TrimRight(out, "\r\n"), "\t")
+	if name != v.Name {
+		return false, false, nil
 	}
-	return false, err
+	return true, tag != "", nil
 }
 
-// killView removes the view v, if its server may be run. It runs even when ctx has ended, for at
-// most hostTimeout.
+// killView removes the view v, if its server may be run and the session of that name is tagged as a
+// view: the tag is checked and the session killed in one tmux command, so a session of the owner's
+// with the name is never killed. It runs even when ctx has ended, for at most hostTimeout.
 func (s *Supervisor) killView(ctx context.Context, v View) {
-	if !strings.HasPrefix(v.Name, consoleViewName) || s.viewRefusal(v.Server) != "" {
+	if !viewNames.MatchString(v.Name) || s.viewRefusal(v.Server) != "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostTimeout)
 	defer cancel()
-	_, _ = s.tmuxOn(ctx, v.Server, "kill-session", "-t", "="+v.Name)
+	target := "=" + v.Name
+	_, _ = s.tmuxOn(ctx, v.Server, "if-shell", "-F", "-t", target+":", "#{"+tagView+"}", "kill-session -t "+target)
 }
 
-// watchView checks every Poll whether Claude has left u's pane; then it closes u.left and, if u is
-// still the view counted under its name, removes it.
+// watchView checks u every ViewPoll (viewCheck) until it must close; then it closes u.left and, if u
+// is still the view counted under its name, removes it.
 func (s *Supervisor) watchView(ctx context.Context, u *viewUse, done chan struct{}) {
 	defer close(done)
 	if s.onWatchEnd != nil {
 		defer s.onWatchEnd()
 	}
-	tick := time.NewTicker(s.o.Poll)
+	tick := time.NewTicker(s.o.ViewPoll)
 	defer tick.Stop()
 	for {
 		select {
@@ -414,34 +508,69 @@ func (s *Supervisor) watchView(ctx context.Context, u *viewUse, done chan struct
 			return
 		case <-tick.C:
 		}
-		if !s.claudeLeft(ctx, u) {
-			continue
+		if end, why := s.viewCheck(ctx, u); end {
+			s.endViews(ctx, why, func(x *viewUse) bool { return x == u })
+			u.leave(why) // also when u was no longer counted
+			return
 		}
-		s.viewMu.Lock()
-		s.mu.Lock()
-		current := s.views[u.key] == u
-		if current {
-			s.dropView(u)
-		}
-		s.mu.Unlock()
-		u.once.Do(func() { close(u.left) })
-		if current {
-			s.killView(ctx, u.v)
-		}
-		s.viewMu.Unlock()
-		return
 	}
 }
 
-// claudeLeft reports whether u's pane is gone or back at a shell. The session's status is not asked:
-// /clear ends one session and starts the next in the same pane, and the view stays for it.
-func (s *Supervisor) claudeLeft(ctx context.Context, u *viewUse) bool {
+// viewCheck reports whether u's view must close, and why. One tmux command reads what the view shows:
+// its active pane must be Claude's, alive and not at a shell. A view that is not there (its last
+// client left; tmux removed it with Claude's window) is judged by Claude's pane. The session's
+// status is not asked: /clear ends one session and starts the next in the same pane, and the view
+// stays for it.
+func (s *Supervisor) viewCheck(ctx context.Context, u *viewUse) (bool, ViewEnd) {
 	switch s.serverRefusal(u.srv) {
 	case whyLeft:
-		return true
+		return true, ClaudeLeft
 	case whyForeignTmux:
-		return false // not ours to run any more; the board says so, and the view is swept later
+		return false, ClaudeLeft // not ours to run any more; the board says so, and the view is swept later
+	}
+	out, err := s.tmuxOn(ctx, u.v.Server, "display-message", "-p", "-t", "="+u.v.Name+":",
+		"#{session_name}\t#{"+tagView+"}\t#{pane_id}\t#{pane_dead}\t#{pane_current_command}")
+	if f := strings.Split(strings.TrimRight(out, "\r\n"), "\t"); err == nil && len(f) == 5 && f[0] == u.v.Name && f[1] != "" {
+		switch {
+		case f[2] != u.pane:
+			return true, NotClaudeOnly
+		case f[3] == "1" || atShell(f[4]):
+			return true, ClaudeLeft
+		}
+		return false, ClaudeLeft
 	}
 	f, ok := s.inspect(ctx, u.srv, u.pane)
-	return ok && (!f.Exists || atShell(f.Command))
+	return ok && f.left(), ClaudeLeft
+}
+
+// endViews closes, for why, every counted view that match picks: it is no longer counted, its users
+// are told, and it is removed from tmux. Called with no lock held.
+func (s *Supervisor) endViews(ctx context.Context, why ViewEnd, match func(u *viewUse) bool) {
+	s.viewMu.Lock()
+	defer s.viewMu.Unlock()
+	var ended []*viewUse
+	s.mu.Lock()
+	for _, u := range s.views {
+		if match(u) {
+			s.dropView(u)
+			ended = append(ended, u)
+		}
+	}
+	s.mu.Unlock()
+	for _, u := range ended {
+		u.leave(why)
+		s.killView(ctx, u.v)
+	}
+}
+
+// claudeExited closes at once the views of the pane on server a SessionEnd came from, unless it was
+// /clear's (reason "clear"), which starts the next session in the same pane. Views are matched by
+// pane, not by row: after /clear the view was opened on the first row and the exit comes from the
+// next. The hooks are async and a killed claude sends none, so the watchers stay the backstop.
+func (s *Supervisor) claudeExited(ev HookEvent, server, pane string) {
+	if ev.Event != "SessionEnd" || ev.Reason == "clear" || pane == "" || !filepath.IsAbs(server) || strings.ContainsRune(server, 0) {
+		return
+	}
+	server = filepath.Clean(server)
+	s.endViews(context.Background(), ClaudeLeft, func(u *viewUse) bool { return u.srv == server && u.pane == pane })
 }

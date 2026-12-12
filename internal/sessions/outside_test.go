@@ -207,7 +207,7 @@ func TestInspectReadsAPane(t *testing.T) {
 	settle(run, pane, "sleep 600")
 	s := outsideSupervisor(t, sock, pane)
 	f, ok := s.inspect(context.Background(), sock, pane)
-	if !ok || !f.Exists || f.Command != "sleep" || f.Panes != 1 || !f.Active {
+	if !ok || !f.Exists || f.Command != "sleep" || f.Panes != 1 || !f.Active || f.Dead || f.View {
 		t.Fatalf("ok=%v %+v", ok, f)
 	}
 }
@@ -242,7 +242,9 @@ func TestRefusalTexts(t *testing.T) {
 		{"shell", sock, with(func(f *paneFacts) { f.Command = "zsh" }), "Claude is no longer in this pane"},
 		{"console session", sock, with(func(f *paneFacts) { f.Session = "cs-1234abcd" }), "This is a Console session: open it from its own row"},
 		{"shared", sock, with(func(f *paneFacts) { f.Panes, f.Active = 2, false }), "Claude shares its window with other panes"},
-		{"console view", sock, with(func(f *paneFacts) { f.Session = "cv-1234abcd" }), "This is a Console view"},
+		{"dead", sock, with(func(f *paneFacts) { f.Dead = true }), "Claude is no longer in this pane"},
+		{"console view", sock, with(func(f *paneFacts) { f.Session, f.View = "cv-1234abcd", true }), "This is a Console view"},
+		{"the owner's cv- session", sock, with(func(f *paneFacts) { f.Session = "cv-site" }), ""},
 		{"own server needs no check", ourSocket, live, ""},
 	}
 	for _, c := range cases {

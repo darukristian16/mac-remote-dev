@@ -3,7 +3,8 @@
 // terminal's bytes; a text message from the page is a control message, {"cols":N,"rows":N}, which
 // resizes the pseudo-terminal (and so the tmux client). The page sends its size first, and attach
 // starts at it: Claude redraws for every new width, and tmux keeps each old drawing in the pane's
-// history. When the tmux session ends, attach exits and the WebSocket closes with code 4000.
+// history. When the tmux session ends, attach exits and the WebSocket closes with code 4000 (Ended);
+// when the caller's gone channel closes, it closes the way the caller's end says.
 package terminal
 
 import (
@@ -19,8 +20,22 @@ import (
 	"github.com/creack/pty"
 )
 
-// Ended is the close code sent when the tmux session ended.
-const Ended websocket.StatusCode = 4000
+const (
+	// Ended is the close code sent when the tmux session ended.
+	Ended websocket.StatusCode = 4000
+	// Off is the close code sent when the Console turned off and Claude runs on elsewhere: the page
+	// says so instead of that the session ended.
+	Off websocket.StatusCode = 4001
+)
+
+// End is how Attach closes the WebSocket once its gone channel has closed.
+type End struct {
+	Code   websocket.StatusCode
+	Reason string
+}
+
+// ended is the End of a session whose tmux session ended.
+var ended = End{Code: Ended, Reason: "session ended"}
 
 // SizeWait is how long attach waits for the page's size before starting at 80x24.
 const SizeWait = 2 * time.Second
@@ -47,16 +62,30 @@ func size(m message) (*pty.Winsize, bool) {
 
 // Attach upgrades the request and attaches it to the tmux session named target, using the tmux at
 // tmuxPath, on the tmux server at the socket path server ("" is the Console's own, with no -S). When
-// gone closes (Claude has left the pane), it stops attaching and closes the WebSocket with Ended; a
-// nil gone never fires. The WebSocket accepts only the Console's own page: its Origin must be the request's Host
-// (the library's default check), so another site open in the Phone's browser cannot attach.
-func Attach(w http.ResponseWriter, r *http.Request, tmuxPath, server, target string, gone <-chan struct{}) {
+// gone closes (the view was closed under it), it stops attaching and closes the WebSocket as end says,
+// asked then; a nil end is Ended, and a nil gone never fires. An attach that exits after gone closed
+// is closed as end says too: whoever closed gone may have removed the tmux session since. The
+// WebSocket accepts only the Console's own page: its Origin must be the request's Host (the library's
+// default check), so another site open in the Phone's browser cannot attach.
+func Attach(w http.ResponseWriter, r *http.Request, tmuxPath, server, target string, gone <-chan struct{}, end func() End) {
 	c, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return // Accept has replied
 	}
 	defer c.CloseNow()
 	c.SetReadLimit(1 << 20)
+	// how is how to close now: as end says once gone has closed, else as a session that ended.
+	how := func() End {
+		select {
+		case <-gone:
+			if end != nil {
+				return end()
+			}
+		default:
+		}
+		return ended
+	}
+	closeAs := func(e End) { _ = c.Close(e.Code, e.Reason) }
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -99,7 +128,7 @@ func Attach(w http.ResponseWriter, r *http.Request, tmuxPath, server, target str
 	}
 	select {
 	case <-gone:
-		_ = c.Close(Ended, "session ended") // Claude left before attach: attach to nothing
+		closeAs(how()) // closed before attach: attach to nothing
 		return
 	default:
 	}
@@ -170,12 +199,12 @@ func Attach(w http.ResponseWriter, r *http.Request, tmuxPath, server, target str
 	case <-done:
 		// attach ended: the session is gone (or tmux refused); tell the page.
 		_ = cmd.Wait()
-		_ = c.Close(Ended, "session ended")
+		closeAs(how())
 	case <-gone:
 		stop()
 		<-done
 		_ = cmd.Wait()
-		_ = c.Close(Ended, "session ended")
+		closeAs(how())
 	case <-ctx.Done():
 		stop()
 		<-done

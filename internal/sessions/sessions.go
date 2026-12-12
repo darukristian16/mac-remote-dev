@@ -89,6 +89,9 @@ type Options struct {
 	Shell string
 	// Poll is how often the tmux sessions are read. Default 1s.
 	Poll time.Duration
+	// ViewPoll is how often each open view of a session started elsewhere is checked: one tmux command
+	// that reads its active pane. Default ViewPoll (200ms).
+	ViewPoll time.Duration
 	// StartCheck is how long a new session must stay up for Start to report success; one that ends
 	// sooner failed to start, and its last lines are the reason. Default 1.5s.
 	StartCheck time.Duration
@@ -155,6 +158,9 @@ func New(o Options) *Supervisor {
 	}
 	if o.Poll <= 0 {
 		o.Poll = time.Second
+	}
+	if o.ViewPoll <= 0 {
+		o.ViewPoll = ViewPoll
 	}
 	if o.StartCheck <= 0 {
 		o.StartCheck = 1500 * time.Millisecond

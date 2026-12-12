@@ -131,6 +131,7 @@ func (s *Supervisor) applyHook(ev HookEvent, pane, tmux string, w *waiting) *tra
 		pane = ""
 	}
 	server, _, _ := strings.Cut(tmux, ",")
+	defer s.claudeExited(ev, server, pane) // after the lock is let go, also for an end of no known row
 	now := s.o.Now()
 	s.mu.Lock()
 	// Only a pane on the Console's own tmux server can match a session the Console started.
@@ -569,7 +570,7 @@ func (s *Supervisor) probePane(ctx context.Context, server, pane string) (gone b
 	if !ok {
 		return false, "", false
 	}
-	if !f.Exists || atShell(f.Command) {
+	if f.left() {
 		return true, whyLeft, true
 	}
 	return false, s.refusal(server, f), true

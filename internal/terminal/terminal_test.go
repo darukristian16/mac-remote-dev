@@ -5,6 +5,7 @@ package terminal
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +23,12 @@ import (
 // attachTo serves Attach with a stand-in tmux and dials it. args reads how tmux was run, "" if never.
 func attachTo(t *testing.T, server string, gone <-chan struct{}) (ws *websocket.Conn, ctx context.Context, args func() string) {
 	t.Helper()
+	return attachEnding(t, server, gone, nil)
+}
+
+// attachEnding is attachTo with the end Attach is given.
+func attachEnding(t *testing.T, server string, gone <-chan struct{}, end func() End) (ws *websocket.Conn, ctx context.Context, args func() string) {
+	t.Helper()
 	dir := t.TempDir()
 	rec := filepath.Join(dir, "args")
 	fake := filepath.Join(dir, "tmux")
@@ -29,7 +36,7 @@ func attachTo(t *testing.T, server string, gone <-chan struct{}) (ws *websocket.
 		t.Fatal(err)
 	}
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		Attach(w, r, fake, server, "name", gone)
+		Attach(w, r, fake, server, "name", gone, end)
 	}))
 	t.Cleanup(s.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -110,4 +117,28 @@ func TestGoneBeforeAttachStartsNoTmux(t *testing.T) {
 	if n := started.Load(); n != 0 {
 		t.Fatalf("attach was started %d times", n)
 	}
+}
+
+// gone closes the terminal with the end it is given: the page tells a session that ended from a
+// Console that turned off.
+func TestGoneClosesWithTheEndGiven(t *testing.T) {
+	off := func() End { return End{Code: Off, Reason: "The Console turned off."} }
+	t.Run("attached", func(t *testing.T) {
+		gone := make(chan struct{})
+		ws, ctx, _ := attachEnding(t, "", gone, off)
+		sizeAndWaitAttached(t, ctx, ws)
+		close(gone)
+		var ce websocket.CloseError
+		if _, err := closeStatus(ctx, ws); !errors.As(err, &ce) || ce.Code != Off || ce.Reason != "The Console turned off." {
+			t.Fatalf("closed with %v, want %v", err, Off)
+		}
+	})
+	t.Run("before attach", func(t *testing.T) {
+		gone := make(chan struct{})
+		close(gone)
+		ws, ctx, _ := attachEnding(t, "", gone, off)
+		if code, err := closeStatus(ctx, ws); code != Off {
+			t.Fatalf("closed with %v, want %v", err, Off)
+		}
+	})
 }

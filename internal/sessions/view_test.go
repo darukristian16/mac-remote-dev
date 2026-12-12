@@ -9,8 +9,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -56,7 +58,7 @@ func viewSupervisor(t *testing.T) (*Supervisor, func(args ...string) string) {
 	})
 	run("new-session", "-d", "-s", "base", "sleep 600")
 	sock = run("display-message", "-p", "-t", "base:", "#{socket_path}")
-	s := New(Options{Programs: hostprog.Programs{hostprog.Tmux: wrapper}, Poll: 50 * time.Millisecond})
+	s := New(Options{Programs: hostprog.Programs{hostprog.Tmux: wrapper}, Poll: 50 * time.Millisecond, ViewPoll: 50 * time.Millisecond})
 	s.socket = sock
 	return s, run
 }
@@ -414,8 +416,9 @@ func TestViewClosesWhenThePaneIsGone(t *testing.T) {
 	}
 }
 
-// A SessionEnd with Claude still in the pane is /clear: the owner keeps working in the same view.
-func TestViewStaysOpenAcrossSessionEnd(t *testing.T) {
+// A SessionEnd of /clear (reason "clear") leaves Claude in the pane: the owner keeps working in the
+// same view.
+func TestViewStaysOpenAcrossClear(t *testing.T) {
 	sock, run := newServer(t)
 	pane := ownerSession(run, "sleep 600")
 	s, _ := viewSupervisor(t)
@@ -424,12 +427,10 @@ func TestViewStaysOpenAcrossSessionEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Hook(pane, sock+",1,0", fixture(t, "09-end.json", "/Users/owner")); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(5 * s.o.Poll)
+	endFrom(t, s, sock, pane, fixtureID, "clear")
+	time.Sleep(5 * s.o.ViewPoll)
 	if isClosed(left) || !hasSession(run, v.Name) {
-		t.Fatal("a SessionEnd with Claude in the pane closed the view")
+		t.Fatal("the SessionEnd of /clear closed the view")
 	}
 	run("kill-pane", "-t", pane) // the pane going still closes it
 	select {
@@ -452,9 +453,7 @@ func TestClearMovesTheRowToANewViewWithoutLeaks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Hook(pane, sock+",1,0", fixture(t, "09-end.json", "/Users/owner")); err != nil {
-		t.Fatal(err)
-	}
+	endFrom(t, s, sock, pane, fixtureID, "clear")
 	const newID = "9a8b7c6d-0000-4000-8000-000000000001"
 	start := strings.ReplaceAll(string(fixture(t, "01-startup.json", "/Users/owner")), fixtureID, newID)
 	if err := s.Hook(pane, sock+",1,0", []byte(start)); err != nil {
@@ -679,7 +678,7 @@ func TestOpenViewRefusesWhatItCannotOpen(t *testing.T) {
 	})
 	t.Run("a view", func(t *testing.T) {
 		s, _ := viewSupervisor(t)
-		run("new-session", "-d", "-s", "cv-other", "sleep 600")
+		run("new-session", "-d", "-s", "cv-other", "sleep 600", ";", "set-option", "-t", "=cv-other:", "@console-view", "1")
 		p := run("display-message", "-p", "-t", "cv-other:", "#{pane_id}")
 		settle(run, p, "sleep 600")
 		hookFrom(t, s, sock, p)
@@ -699,19 +698,20 @@ func TestSweepViewsKillsOnlyViews(t *testing.T) {
 	s, own := viewSupervisor(t)
 	hookFrom(t, s, sock, pane)
 	for _, r := range []func(args ...string) string{run, own, elsewhere} {
-		r("new-session", "-d", "-s", "cv-12345678", "sleep 600")
+		r("new-session", "-d", "-s", "cv-12345678", "sleep 600", ";", "set-option", "-t", "=cv-12345678:", "@console-view", "1")
 		r("new-session", "-d", "-s", "cvx", "sleep 600")
+		r("new-session", "-d", "-s", "cv-site", "sleep 600") // the owner's own, named like a view
 	}
-	run("new-session", "-d", "-t", "=odoo-dev", "-s", "cv-grouped")
+	run("new-session", "-d", "-t", "=odoo-dev", "-s", "cv-grouped", ";", "set-option", "-t", "=cv-grouped:", "@console-view", "1")
 	s.SweepViews(context.Background())
 
-	if got, want := sessionNames(run), []string{"base", "cvx", "odoo-dev"}; !slices.Equal(got, want) {
+	if got, want := sessionNames(run), []string{"base", "cv-site", "cvx", "odoo-dev"}; !slices.Equal(got, want) {
 		t.Fatalf("owner's server: %v, want %v", got, want)
 	}
-	if got, want := sessionNames(own), []string{"base", "cvx"}; !slices.Equal(got, want) {
+	if got, want := sessionNames(own), []string{"base", "cv-site", "cvx"}; !slices.Equal(got, want) {
 		t.Fatalf("Console's server: %v, want %v", got, want)
 	}
-	if got := views(elsewhere); len(got) != 1 {
+	if got := views(elsewhere); len(got) != 2 {
 		t.Fatalf("a server nobody reported was swept (%s): %v", other, got)
 	}
 	if got := run("list-panes", "-t", "=odoo-dev:claude", "-F", "#{pane_id}"); got != pane {
@@ -772,16 +772,27 @@ func TestRunSweepsViewsFirst(t *testing.T) {
 	pane := ownerSession(run, "sleep 600")
 	s, own := viewSupervisor(t)
 	hookFrom(t, s, sock, pane)
-	run("new-session", "-d", "-t", "=odoo-dev", "-s", viewName) // left by an earlier Console
-	own("new-session", "-d", "-s", "cv-87654321", "sleep 600")
+	// Left by an earlier Console, tagged as it tags them.
+	run("new-session", "-d", "-t", "=odoo-dev", "-s", viewName, ";", "set-option", "-t", "="+viewName+":", "@console-view", "1")
+	own("new-session", "-d", "-s", "cv-87654321", "sleep 600", ";", "set-option", "-t", "=cv-87654321:", "@console-view", "1")
+	// The owner's own, named like views.
+	run("new-session", "-d", "-s", "cv-site", "sleep 600")
+	own("new-session", "-d", "-s", "cv-site", "sleep 600")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { s.Run(ctx); close(done) }()
-	eventually(t, 3*time.Second, "views swept", func() bool { return views(run) == nil && views(own) == nil })
+	only := func(r func(args ...string) string) bool { v := views(r); return len(v) == 1 && v[0] == "cv-site" }
+	eventually(t, 3*time.Second, "views swept", func() bool { return only(run) && only(own) })
 	cancel()
 	<-done
 	if !hasSession(run, "odoo-dev") || !hasSession(own, "base") {
 		t.Fatal("Run swept more than views")
+	}
+	if err := s.Shutdown(context.Background()); err != nil { // Console off sweeps again
+		t.Fatal(err)
+	}
+	if !only(run) || !only(own) {
+		t.Fatalf("Console off swept the owner's cv-site: %v %v", views(run), views(own))
 	}
 }
 
@@ -1083,5 +1094,274 @@ func TestOneCheckAnswersForEveryOutsideSession(t *testing.T) {
 		if x := board(t, s, id); !x.Openable {
 			t.Errorf("%s not answered for: %+v", id, x)
 		}
+	}
+}
+
+// ---- the view shows Claude only (final review) ---------------------------------------------------
+
+// quietWatcher stops the view watchers' poll from closing anything during a test: only what is
+// tested can.
+func quietWatcher(s *Supervisor) { s.o.ViewPoll = time.Hour }
+
+// openOn opens fixtureID's view on a fresh owner server whose Claude runs cmd.
+func openOn(t *testing.T, cmd string) (*Supervisor, func(args ...string) string, string, View, <-chan struct{}) {
+	t.Helper()
+	sock, run := newServer(t)
+	pane := ownerSession(run, cmd)
+	s, _ := viewSupervisor(t)
+	hookFrom(t, s, sock, pane)
+	v, left, err := s.OpenView(context.Background(), fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, run, pane, v, left
+}
+
+// closesSoon fails the test unless left closes within a few of the watcher's polls and the view goes,
+// leaving the owner's session.
+func closesSoon(t *testing.T, s *Supervisor, run func(args ...string) string, v View, left <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-left:
+	case <-time.After(3*s.o.ViewPoll + 300*time.Millisecond):
+		t.Fatal("left did not close")
+	}
+	eventually(t, time.Second, "the view went", func() bool { return !hasSession(run, v.Name) })
+	if !hasSession(run, "odoo-dev") {
+		t.Fatal("the owner's session went")
+	}
+}
+
+// C1: the view shows only Claude's pane. When another pane of its window becomes the active one (the
+// owner splits Claude's window, clicks another pane of it, or swaps another window into its place), the
+// Phone's keys would go there: the view closes within a poll.
+func TestViewClosesWhenItsActivePaneIsNotClaudes(t *testing.T) {
+	for name, act := range map[string]func(run func(args ...string) string, pane string){
+		"split": func(run func(args ...string) string, pane string) {
+			run("split-window", "-t", pane, "sleep 600") // the new pane is the active one
+		},
+		"select-pane": func(run func(args ...string) string, pane string) {
+			other := run("split-window", "-d", "-t", pane, "-P", "-F", "#{pane_id}", "sleep 600")
+			run("select-pane", "-t", other)
+		},
+		"swap-window": func(run func(args ...string) string, pane string) {
+			// Fires no session-window-changed: the view's window index now holds the owner's shell.
+			run("swap-window", "-s", "=odoo-dev:claude", "-t", "=odoo-dev:shell")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, run, pane, v, left := openOn(t, "sleep 600")
+			act(run, pane)
+			closesSoon(t, s, run, v, left)
+			if got := v.Ended(); got != NotClaudeOnly {
+				t.Fatalf("ended %v, want NotClaudeOnly", got)
+			}
+		})
+	}
+}
+
+// A split that leaves Claude's pane the active one keeps the view: Open allows that too.
+func TestViewStaysWhileClaudesPaneIsTheActiveOne(t *testing.T) {
+	s, run, pane, v, left := openOn(t, "sleep 600")
+	run("split-window", "-d", "-t", pane, "sleep 600")
+	time.Sleep(5 * s.o.ViewPoll)
+	if isClosed(left) || !hasSession(run, v.Name) {
+		t.Fatal("closed while Claude's pane was the active one")
+	}
+}
+
+// I1: when Claude's window closes, a grouped session moves to another of the owner's windows. The view
+// goes at once instead, by its own hook, before any poll; nothing the owner does elsewhere fires it.
+func TestViewGoesWithClaudesWindowAtOnce(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	run("new-window", "-d", "-t", "odoo-dev:", "-n", "third", "sleep 600")
+	s, _ := viewSupervisor(t)
+	quietWatcher(s)
+	hookFrom(t, s, sock, pane)
+	v, left, err := s.OpenView(context.Background(), fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := attach(t, sock, v.Name)
+	eventually(t, 3*time.Second, "view attached", func() bool { return attached(run, v.Name) })
+	_ = c
+
+	// What the owner does elsewhere leaves the view.
+	run("select-window", "-t", "=odoo-dev:third")
+	run("select-window", "-t", "=odoo-dev:shell")
+	run("split-window", "-d", "-t", "=odoo-dev:shell", "sleep 600")
+	run("select-pane", "-t", "=odoo-dev:shell.1")
+	run("new-window", "-d", "-t", "odoo-dev:", "sleep 600")
+	run("resize-window", "-t", "=odoo-dev:claude", "-x", "60", "-y", "20")
+	run("set-option", "-g", "renumber-windows", "on")
+	run("kill-window", "-t", "=odoo-dev:shell") // a lower window: the others are renumbered
+	time.Sleep(300 * time.Millisecond)
+	if !hasSession(run, v.Name) || isClosed(left) {
+		t.Fatal("the view went with something the owner did elsewhere")
+	}
+	if got, want := run("display-message", "-p", "-t", "="+v.Name+":", "#{window_id}"),
+		run("display-message", "-p", "-t", pane, "#{window_id}"); got != want {
+		t.Fatalf("the view shows %s, Claude is in %s", got, want)
+	}
+
+	run("kill-window", "-t", "=odoo-dev:claude")
+	eventually(t, 500*time.Millisecond, "the view went with Claude's window", func() bool { return !hasSession(run, v.Name) })
+	if !hasSession(run, "odoo-dev") {
+		t.Fatal("the owner's session went")
+	}
+	if got := run("show-hooks", "-t", "=odoo-dev:"); strings.Contains(got, "kill-session") {
+		t.Fatalf("a hook was left on the owner's session:\n%s", got)
+	}
+	if got := run("show-hooks", "-g"); strings.Contains(got, "kill-session") {
+		t.Fatalf("a global hook was left:\n%s", got)
+	}
+}
+
+// M1: a pane kept after its process exited (remain-on-exit) still names that process; it is dead, and
+// Claude has left it.
+func TestADeadPaneIsClaudeGone(t *testing.T) {
+	s, run, pane, v, left := openOn(t, "sleep 600")
+	run("set-option", "-w", "-t", pane, "remain-on-exit", "on")
+	pid, err := strconv.Atoi(run("display-message", "-p", "-t", pane, "#{pane_pid}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 3*time.Second, "the pane is dead", func() bool {
+		return run("display-message", "-p", "-t", pane, "#{pane_dead}") == "1"
+	})
+	if got := run("display-message", "-p", "-t", pane, "#{pane_current_command}"); got != "sleep" {
+		t.Fatalf("a dead pane names %q; the test needs it to name its last command", got)
+	}
+	closesSoon(t, s, run, v, left)
+	if _, _, err := s.OpenView(context.Background(), fixtureID); !errors.Is(err, ErrRefused) || err.Error() != "Claude is no longer in this pane" {
+		t.Fatal(err)
+	}
+	s.check(context.Background(), true)
+	if x := board(t, s, fixtureID); x.Status != Ended {
+		t.Fatalf("a dead pane's row: %+v", x)
+	}
+}
+
+// I3: a view is tagged as the Console's, in the same tmux command that makes it; the owner's session is
+// not.
+func TestAViewIsTaggedAndTheOwnersSessionIsNot(t *testing.T) {
+	_, run, _, v, _ := openOn(t, "sleep 600")
+	if got := run("show-options", "-v", "-t", "="+v.Name+":", "@console-view"); got != "1" {
+		t.Fatalf("view tag %q", got)
+	}
+	for _, args := range [][]string{{"show-options", "-v", "-t", "=odoo-dev:"}, {"show-options", "-g"}, {"show-options", "-w", "-t", "=odoo-dev:claude"}} {
+		if got := run(args...); strings.Contains(got, "console-view") {
+			t.Fatalf("%v: %s", args, got)
+		}
+	}
+}
+
+// I3: a session of the owner's that has the view's name is the owner's: Open refuses, and kills nothing.
+func TestOpenViewRefusesASessionOfTheOwnersWithTheViewsName(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	run("new-session", "-d", "-s", viewName, "sleep 600")
+	s, _ := viewSupervisor(t)
+	hookFrom(t, s, sock, pane)
+	_, _, err := s.OpenView(context.Background(), fixtureID)
+	if !errors.Is(err, ErrRefused) || errors.Is(err, ErrEnded) {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+	if !hasSession(run, viewName) {
+		t.Fatal("the owner's session was killed")
+	}
+	if got := run("show-options", "-t", "="+viewName+":"); strings.Contains(got, "console-view") || strings.Contains(got, "cvnone") {
+		t.Fatalf("the owner's session was changed:\n%s", got)
+	}
+}
+
+// I3: a pane in an untagged session named cv-… is the owner's and opens; only a tagged one is a view.
+func TestAPaneInTheOwnersCvSessionOpens(t *testing.T) {
+	sock, run := newServer(t)
+	run("new-session", "-d", "-s", "cv-site", "sleep 600")
+	pane := run("display-message", "-p", "-t", "=cv-site:", "#{pane_id}")
+	settle(run, pane, "sleep 600")
+	s, _ := viewSupervisor(t)
+	hookFrom(t, s, sock, pane)
+	v, _, err := s.OpenView(context.Background(), fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.CloseView(context.Background(), v)
+	if !hasSession(run, "cv-site") {
+		t.Fatal("the owner's cv-site went")
+	}
+}
+
+// endFrom reports a SessionEnd of id with reason from pane on server.
+func endFrom(t *testing.T, s *Supervisor, server, pane, id, reason string) {
+	t.Helper()
+	ev := strings.ReplaceAll(string(fixture(t, "09-end.json", "/Users/owner")), fixtureID, id)
+	ev = strings.Replace(ev, "prompt_input_exit", reason, 1)
+	if err := s.Hook(pane, server+",1,0", []byte(ev)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Claude exiting (a SessionEnd for any reason but /clear) closes the view at once; the poll is only
+// the backstop.
+func TestViewClosesAtOnceWhenClaudeExits(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	s, _ := viewSupervisor(t)
+	quietWatcher(s)
+	hookFrom(t, s, sock, pane)
+	v, left, err := s.OpenView(context.Background(), fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := run("new-window", "-d", "-t", "odoo-dev:", "-P", "-F", "#{pane_id}", "sleep 600")
+	endFrom(t, s, sock, other, "77777777-7777-4777-8777-777777777777", "prompt_input_exit") // another pane
+	otherSock, _ := newServer(t)
+	endFrom(t, s, otherSock, pane, "88888888-8888-4888-8888-888888888888", "prompt_input_exit") // another server
+	if isClosed(left) || !hasSession(run, v.Name) {
+		t.Fatal("an end from another pane closed the view")
+	}
+	endFrom(t, s, sock, pane, fixtureID, "prompt_input_exit")
+	if !isClosed(left) {
+		t.Fatal("left did not close at once")
+	}
+	if hasSession(run, v.Name) {
+		t.Fatal("the view did not go at once")
+	}
+	if v.Ended() != ClaudeLeft || !hasSession(run, "odoo-dev") {
+		t.Fatalf("ended %v", v.Ended())
+	}
+}
+
+// After /clear the view was opened on the first row, and Claude's exit is heard on the second: the
+// view is matched by its pane, not by its row.
+func TestExitAfterClearClosesTheViewOpenedBeforeIt(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	s, _ := viewSupervisor(t)
+	quietWatcher(s)
+	hookFrom(t, s, sock, pane)
+	v, left, err := s.OpenView(context.Background(), fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const next = "9a8b7c6d-0000-4000-8000-000000000001"
+	endFrom(t, s, sock, pane, fixtureID, "clear")
+	start := strings.ReplaceAll(string(fixture(t, "01-startup.json", "/Users/owner")), fixtureID, next)
+	start = strings.Replace(start, `"source": "startup"`, `"source": "clear"`, 1)
+	if err := s.Hook(pane, sock+",1,0", []byte(start)); err != nil {
+		t.Fatal(err)
+	}
+	if isClosed(left) || !hasSession(run, v.Name) {
+		t.Fatal("/clear closed the view")
+	}
+	endFrom(t, s, sock, pane, next, "prompt_input_exit")
+	if !isClosed(left) || hasSession(run, v.Name) {
+		t.Fatal("the exit after /clear left the view open")
 	}
 }

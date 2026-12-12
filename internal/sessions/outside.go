@@ -74,7 +74,12 @@ type paneFacts struct {
 	Active   bool
 	Session  string
 	WindowID string
+	Dead     bool // its process exited and the pane stays (remain-on-exit); Command is still that process's
+	View     bool // Session is a Console view (tagged), the only session the pane is in
 }
+
+// left reports whether Claude has left the pane: it is gone, dead or back at a shell.
+func (f paneFacts) left() bool { return !f.Exists || f.Dead || atShell(f.Command) }
 
 // tmuxOn runs tmux on server: the Console's own (or "") by default, any other with -S.
 func (s *Supervisor) tmuxOn(ctx context.Context, server string, args ...string) (string, error) {
@@ -99,7 +104,7 @@ func (s *Supervisor) isOwnServerLocked(server string) bool {
 // inspect reads pane on server. ok is false when tmux cannot be read: keep what we know.
 func (s *Supervisor) inspect(ctx context.Context, server, pane string) (paneFacts, bool) {
 	out, err := s.tmuxOn(ctx, server, "display-message", "-p", "-t", pane,
-		"#{pane_id}\t#{pane_current_command}\t#{window_panes}\t#{pane_active}\t#{session_name}\t#{window_id}")
+		"#{pane_id}\t#{pane_current_command}\t#{window_panes}\t#{pane_active}\t#{session_name}\t#{window_id}\t#{pane_dead}\t#{"+tagView+"}")
 	if err != nil {
 		msg := err.Error()
 		if strings.Contains(msg, "can't find pane") || strings.Contains(msg, "no server running") {
@@ -108,21 +113,24 @@ func (s *Supervisor) inspect(ctx context.Context, server, pane string) (paneFact
 		return paneFacts{}, false
 	}
 	f := strings.Split(strings.TrimRight(out, "\r\n"), "\t")
-	if len(f) != 6 {
+	if len(f) != 8 {
 		return paneFacts{}, false
 	}
 	if f[0] != pane {
 		return paneFacts{}, true // tmux answered for another pane: this one does not exist
 	}
 	n, _ := strconv.Atoi(f[2])
-	facts := paneFacts{Exists: true, Command: f[1], Panes: n, Active: f[3] == "1", Session: f[4], WindowID: f[5]}
-	if strings.HasPrefix(facts.Session, consoleViewName) {
+	facts := paneFacts{Exists: true, Command: f[1], Panes: n, Active: f[3] == "1", Session: f[4], WindowID: f[5],
+		Dead: f[6] == "1", View: f[7] != ""}
+	if facts.View {
 		// A pane in a view is also in the session the view is grouped with, and tmux may name either:
-		// it is a view's pane only if no other session has it.
-		if out, err := s.tmuxOn(ctx, server, "list-panes", "-a", "-F", "#{pane_id}\t#{session_name}"); err == nil {
+		// it is a view's pane only if no other session has it. A view is known by its tag, not its
+		// name: the owner may name a session cv-… too.
+		if out, err := s.tmuxOn(ctx, server, "list-panes", "-a", "-F", "#{pane_id}\t#{session_name}\t#{"+tagView+"}"); err == nil {
 			for _, l := range strings.Split(out, "\n") {
-				if id, name, _ := strings.Cut(strings.TrimRight(l, "\r"), "\t"); id == pane && !strings.HasPrefix(name, consoleViewName) {
-					facts.Session = name
+				g := strings.Split(strings.TrimRight(l, "\r"), "\t")
+				if len(g) == 3 && g[0] == pane && g[2] == "" {
+					facts.Session, facts.View = g[1], false
 					break
 				}
 			}
@@ -147,13 +155,13 @@ func (s *Supervisor) refusal(server string, f paneFacts) string {
 		return why
 	}
 	switch {
-	case !f.Exists || atShell(f.Command):
+	case f.left():
 		return whyLeft
 	case strings.HasPrefix(f.Session, Prefix):
 		return whyConsole
 	case f.Panes > 1 && !f.Active:
 		return whyShared
-	case strings.HasPrefix(f.Session, consoleViewName):
+	case f.View:
 		return whyConsoleView
 	}
 	return ""
