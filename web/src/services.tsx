@@ -13,7 +13,7 @@ import { FieldError } from './ui/Field';
 import { Icon } from './ui/Icon';
 import { Empty, Page, Section } from './ui/Page';
 import { SkeletonRows } from './ui/SkeletonRows';
-import { StatusShape, type Status as Shape } from './ui/StatusShape';
+import { StatusLabel, StatusShape, type Status as Shape } from './ui/StatusShape';
 import { ago } from './ui/time';
 import { hideToast, showToast } from './ui/Toast';
 import { useHostReachable } from './ui/UnreachableBanner';
@@ -69,6 +69,8 @@ async function run(key: string, action: Action, path: string, body: unknown, don
     serviceList.set(await post<ServiceList>(path, body));
     showToast({ message: done, action: undo && { label: 'Undo', run: undo } });
   } catch (e) {
+    // Read what the failure left behind first: the reason belongs to that state, and stays with it.
+    await loadServices();
     failures.update((f) => ({ ...f, [key]: (e as Error).message }));
   } finally {
     busy.update(({ [key]: _, ...rest }) => rest);
@@ -205,7 +207,7 @@ export function ServiceScreen({ id }: { id: string }) {
       )}>
       <Section>
         <div class="card">
-          <div class="kv"><span class="status-label"><StatusShape status={SHAPE[x.status]} />{word(x)}</span><span class="meta">{d}</span></div>
+          <div class="kv"><StatusLabel status={SHAPE[x.status]} word={word(x)} /><span class="meta">{d}</span></div>
           {x.port ? <div class="kv"><span>Port</span><span class="mono">:{x.port}</span></div> : null}
           {why && <FieldError reason={why} />}
           {up ? (

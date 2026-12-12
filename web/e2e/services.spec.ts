@@ -25,19 +25,23 @@ const shop = (): Box[] => [
 
 /** Scripts the fake `docker` to hold these containers; `first` rules win. */
 function docker(boxes: Box[], first: object[] = []) {
-  const inspect = boxes.map((b) => ({
+  writeFileSync(join(c.fakes, 'docker.script.json'), JSON.stringify([
+    ...first,
+    { args: ['ps'], stdout: boxes.map((b) => b.id).join('\n') + '\n' },
+    { args: ['inspect'], stdout: inspectOf(boxes) },
+    { args: ['events'], follow: 'events.stream' },
+  ]));
+}
+
+/** What `docker inspect` says of these containers. */
+function inspectOf(boxes: Box[]): string {
+  return JSON.stringify(boxes.map((b) => ({
     Id: b.id, Name: `/${b.name}`, RestartCount: b.status === 'restarting' ? 3 : 0,
     State: { Status: b.status, ExitCode: b.exit ?? 0, StartedAt: new Date(Date.now() - 3 * 86_400_000).toISOString(),
       FinishedAt: '2026-01-02T04:00:00Z', ...(b.health && { Health: { Status: b.health } }) },
     Config: { Labels: b.project ? { 'com.docker.compose.project': b.project, 'com.docker.compose.service': b.name } : {} },
     NetworkSettings: { Ports: b.port ? { '8000/tcp': [{ HostPort: b.port }] } : {} },
-  }));
-  writeFileSync(join(c.fakes, 'docker.script.json'), JSON.stringify([
-    ...first,
-    { args: ['ps'], stdout: boxes.map((b) => b.id).join('\n') + '\n' },
-    { args: ['inspect'], stdout: JSON.stringify(inspect) },
-    { args: ['events'], follow: 'events.stream' },
-  ]));
+  })));
 }
 
 const emit = (action: string, container: string) =>
@@ -89,6 +93,22 @@ test('a failed action shows Docker\'s reason where it was asked', async ({ page 
   await openServices(page);
   await page.getByRole('button', { name: 'Restart worker' }).click();
   await expect(row(page, 'worker').getByRole('alert')).toContainText('port is already allocated');
+});
+
+test('the reason stays when the failed action changed the container\'s status', async ({ page }) => {
+  // The restart takes it down and cannot bring it back.
+  const after = shop().map((b) => b.name === 'search' ? { ...b, status: 'exited', health: undefined, exit: 137 } : b);
+  docker(shop(), [
+    { args: ['restart'], stderr: 'Error response from daemon: port is already allocated\n', exit: 1, creates: 'down' },
+    { args: ['inspect'], requires: 'down', stdout: inspectOf(after) },
+  ]);
+  await openServices(page);
+  await row(page, 'search').getByRole('button').first().click();
+  await page.getByRole('button', { name: 'Restart' }).click();
+  await expect(page.locator('.kv .status-label')).toHaveText('Stopped');
+  // Long enough for the reading the Host's "services changed" asks for.
+  await page.waitForTimeout(1000);
+  await expect(page.getByRole('alert')).toContainText('port is already allocated');
 });
 
 test('Docker not answering is said, not shown as an empty list', async ({ page }) => {
