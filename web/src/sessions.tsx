@@ -5,7 +5,7 @@
  */
 import { Fragment, type ComponentChildren, type JSX } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { ChevronDown, ChevronRight, ChevronUp, Plus, RotateCcw, ScrollText, SquareTerminal } from 'lucide-preact';
+import { ChevronDown, ChevronRight, ChevronUp, Plus, Power, RotateCcw, ScrollText, SquareTerminal } from 'lucide-preact';
 import { AppBar } from './ui/AppBar';
 import { Icon } from './ui/Icon';
 import { Empty, Page, Section } from './ui/Page';
@@ -491,6 +491,15 @@ export function SessionScreen({ id, seen = [] }: { id: string; seen?: string[] }
   const gone = list?.find((s) => s.id === id && s.status === 'ended' && projectOf(s));
   const r = useResume(gone?.project ?? '', id, () => setState('connecting'));
 
+  // Console off closed a session in the owner's own tmux: Claude runs on there.
+  if (state === 'off') {
+    return (
+      <Page bar={<AppBar pushed title={(last.current && name(last.current)) ?? 'Claude session'} />}>
+        <Empty icon={Power} title="The Console turned off"
+          body="Claude is still running in your own tmux on the Host. Open it from Sessions once the Console is on again." />
+      </Page>
+    );
+  }
   if (next) return <Page bar={<AppBar pushed title="Claude session" />}><SkeletonRows rows={3} /></Page>;
   if (ended) {
     // A row that was never shown (the screen followed a session that had ended) still names its own.

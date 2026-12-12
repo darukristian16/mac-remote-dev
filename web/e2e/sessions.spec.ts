@@ -1,6 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { startConsole, cleanup, type RunningConsole } from './console';
@@ -1353,4 +1354,39 @@ test.describe('outside sessions', () => {
     hook(OUTSIDE, '09-end.json', 'app', at);
     await expect(ended(page)).toBeVisible();
   });
+
+  test('Console off says the Console turned off, not that the session ended', async ({ page }) => {
+    const { run, at } = await openOutside(page);
+    await watchForEnded(page);
+    await consoleOff();
+    await expect(page.getByRole('heading', { name: 'The Console turned off' })).toBeVisible();
+    await expect(page.getByText('Claude is still running in your own tmux on the Host.', { exact: false })).toBeVisible();
+    expect(await sawEnded(page)).toBe(false);
+    // The view went; Claude runs on in the owner's tmux.
+    await expect.poll(() => run('list-sessions', '-F', '#{session_name}')).toBe('odoo-dev');
+    expect(run('display-message', '-p', '-t', at.pane, '#{pane_current_command}')).toBe('tr');
+  });
+
+  test('A split of Claude\'s window takes the screen off it until Claude has its window again', async ({ page }) => {
+    const { run, at } = await openOutside(page);
+    await watchForEnded(page);
+    const other = run('split-window', '-t', at.pane, '-P', '-F', '#{pane_id}', 'sh'); // the new pane is the active one
+    await expect(page.getByText('Lost the connection to this session (Claude shares its window with other panes). Reconnecting…')).toBeVisible();
+    await expect(page.locator('.term-fill')).toBeHidden();
+    run('kill-pane', '-t', other);
+    await send(page, 'back again');
+    expect(await sawEnded(page)).toBe(false);
+  });
 });
+
+/** Turns the Console off as the Menu bar item does, over its Host-only local endpoint. */
+function consoleOff() {
+  return new Promise<void>((ok, fail) => {
+    const req = request({ socketPath: join(dirname(c.config), 'console.sock'), method: 'POST', path: '/off' }, (res) => {
+      res.resume();
+      if (res.statusCode === 204) ok(); else fail(new Error(`off: ${res.statusCode}`));
+    });
+    req.on('error', fail);
+    req.end();
+  });
+}

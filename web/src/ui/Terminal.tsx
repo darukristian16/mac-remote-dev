@@ -2,7 +2,8 @@
  * A live terminal (xterm.js) joined to one Claude session's tmux session over a WebSocket: binary
  * messages carry the terminal's bytes both ways, a text message {"cols","rows"} says the terminal's
  * size. Colours and type come from the tokens (DESIGN.md), read again when the theme changes. The
- * server closes with 4000 when the session ended; any other close is retried.
+ * server closes with 4000 when the session ended and 4001 when the Console turned off (a session in
+ * the owner's own tmux runs on there); any other close is retried.
  *
  * On a touch screen a bar under the terminal holds the keys a phone keyboard lacks and a composer:
  * a native text field (dictation, autocorrect) whose Send types the text into Claude, then Enter, and
@@ -23,7 +24,7 @@ import { theme } from '../theme';
 import { useStore } from '../store';
 import { saveTermSize } from '../termsize';
 
-export type TerminalState = 'connecting' | 'open' | 'ended' | 'retrying';
+export type TerminalState = 'connecting' | 'open' | 'ended' | 'off' | 'retrying';
 
 /** How long to wait before attaching again after the connection dropped. */
 const RETRY_MS = 1500;
@@ -128,6 +129,7 @@ export function Terminal({ id, label, readOnly, attachable, onState }: {
         if (gone) return;
         setConnected(false);
         if (e.code === 4000) { onState('ended'); return; }
+        if (e.code === 4001) { onState('off'); return; }
         onState('retrying', e.reason);
         retry = window.setTimeout(attach, RETRY_MS);
       };
