@@ -23,6 +23,14 @@ func bootTime() time.Time {
 	return time.Unix(tv.Sec, int64(tv.Usec)*1000)
 }
 
+// boardEntry is a session as the board file keeps it: the API's Session plus where an outside session
+// runs, which the API does not show.
+type boardEntry struct {
+	Session
+	Pane   string `json:"pane,omitempty"`
+	Server string `json:"server,omitempty"`
+}
+
 // load reads the board file. A Console session comes back Ended until Sync finds it running in tmux;
 // any session last heard of before the Host started is Ended. Called from New.
 func (s *Supervisor) load() {
@@ -36,7 +44,7 @@ func (s *Supervisor) load() {
 		}
 		return
 	}
-	var l []Session
+	var l []boardEntry
 	if err := json.Unmarshal(b, &l); err != nil {
 		log.Printf("sessions: board file %s: %v; starting with an empty board", s.o.Board, err)
 		return
@@ -47,6 +55,9 @@ func (s *Supervisor) load() {
 			continue
 		}
 		t := &track{status: x.Status, mode: x.Mode, detail: x.Detail, changed: x.Changed, lastEvent: x.Changed, openTools: map[string]bool{}}
+		if !x.Owned {
+			t.pane, t.server = x.Pane, x.Server
+		}
 		if x.Owned || x.Changed.Before(boot) {
 			if t.status != Ended {
 				t.status, t.detail = Ended, ""
@@ -54,9 +65,24 @@ func (s *Supervisor) load() {
 		}
 		owned := x.Owned
 		x.Tmux, x.Owned, x.Status, x.Mode, x.Detail, x.Changed = "", false, "", "", "", time.Time{}
-		s.others[x.ID] = &other{s: x, t: t, owned: owned}
+		s.others[x.ID] = &other{s: x.Session, t: t, owned: owned}
 	}
 	s.trimEnded()
+}
+
+// entries is the board with where each outside session runs.
+func (s *Supervisor) entries() []boardEntry {
+	l := s.List()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]boardEntry, len(l))
+	for i, x := range l {
+		out[i].Session = x
+		if o, ok := s.others[x.ID]; ok && !o.owned {
+			out[i].Pane, out[i].Server = o.t.pane, o.t.server
+		}
+	}
+	return out
 }
 
 // save writes the board file atomically. Called without s.mu held, after a change.
@@ -66,7 +92,7 @@ func (s *Supervisor) save() {
 	}
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
-	l := s.List()
+	l := s.entries()
 	for i := range l {
 		// A restarted Console holds no prompt, and the command waiting is not kept on disk: the
 		// session's line names it when the call has no description.

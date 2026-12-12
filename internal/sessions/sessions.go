@@ -50,6 +50,10 @@ type Session struct {
 	Changed time.Time `json:"changed"`
 	// Ask is the permission prompt the owner can answer from the board: the oldest one waiting.
 	Ask *Ask `json:"ask,omitempty"`
+	// Openable and Why say whether a session the Console did not start can open as a Terminal screen,
+	// and if not, why.
+	Openable bool   `json:"openable,omitempty"`
+	Why      string `json:"why,omitempty"`
 }
 
 // Tmux session options that tag a Console session.

@@ -53,6 +53,7 @@ type track struct {
 	changed    time.Time // when status or detail last changed
 	lastEvent  time.Time
 	pane       string // $TMUX_PANE of its last event; empty outside tmux
+	server     string // the tmux server of that pane, kept only for a session the Console does not own
 	transcript string
 	openTools  map[string]bool // PreToolUse without its PostToolUse yet
 	bash       []bashCall      // the Bash ones of openTools with their commands, oldest first
@@ -126,10 +127,12 @@ func (s *Supervisor) applyHook(ev HookEvent, pane, tmux string, w *waiting) *tra
 	server, _, _ := strings.Cut(tmux, ",")
 	now := s.o.Now()
 	s.mu.Lock()
+	// Only a pane on the Console's own tmux server can match a session the Console started.
+	ownPane := pane
 	if server == "" || s.socket == "" || filepath.Clean(server) != filepath.Clean(s.socket) {
-		pane = ""
+		ownPane = ""
 	}
-	t, owned := s.trackFor(ev, pane, now)
+	t, owned := s.trackFor(ev, ownPane, now)
 	if t == nil {
 		s.mu.Unlock()
 		return nil
@@ -141,8 +144,13 @@ func (s *Supervisor) applyHook(ev HookEvent, pane, tmux string, w *waiting) *tra
 		showOldest(t)
 	}
 	t.lastEvent = now
-	if pane != "" {
-		t.pane = pane
+	if owned {
+		if ownPane != "" {
+			t.pane = ownPane
+		}
+	} else if pane != "" && filepath.IsAbs(server) && !strings.ContainsRune(server, 0) {
+		// An outside session: remember where it runs, on whichever tmux server.
+		t.pane, t.server = pane, filepath.Clean(server)
 	}
 	if ev.TranscriptPath != "" {
 		t.transcript = ev.TranscriptPath
@@ -354,7 +362,11 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 	}
 	for _, o := range s.others {
 		if o.t.status != Ended {
-			jobs = append(jobs, job{t: o.t, path: o.t.transcript, pane: o.t.pane})
+			pane := o.t.pane
+			if o.t.server != "" && s.socket != "" && o.t.server != filepath.Clean(s.socket) {
+				pane = "" // another tmux server: the Console's tmux cannot tell whether that pane exists
+			}
+			jobs = append(jobs, job{t: o.t, path: o.t.transcript, pane: pane})
 		}
 	}
 	s.mu.Unlock()

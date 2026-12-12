@@ -271,3 +271,60 @@ func TestNeedsYouOutlastsSilence(t *testing.T) {
 		t.Fatalf("got %+v", x)
 	}
 }
+
+func TestAnOutsideSessionOnAnotherServerKeepsItsPaneAndServer(t *testing.T) {
+	s, _ := newTestSupervisor(t)
+	const owned = "aaaaaaaa-0000-4000-8000-000000000001"
+	s.mu.Lock()
+	s.sessions[owned] = &Session{ID: owned, Project: "/p", Tmux: Prefix + owned[:8]}
+	s.panes[owned] = "%7"
+	s.mu.Unlock()
+	if err := s.Hook("%7", "/tmp/other/sock,1,0", fixture(t, "02-prompt.json", "/Users/owner")); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o := s.others[fixtureID]
+	if o == nil || o.t.pane != "%7" || o.t.server != "/tmp/other/sock" {
+		t.Fatalf("outside session %+v", o)
+	}
+	if s.tracks[owned] != nil && s.tracks[owned].status == Working {
+		t.Fatalf("the owned session took the event of another server's pane: %+v", s.tracks[owned])
+	}
+}
+
+func TestAnOutsideSessionOnTheConsolesServerKeepsServer(t *testing.T) {
+	s, _ := newTestSupervisor(t)
+	hook(t, s, "%3", "02-prompt.json", "/Users/owner")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if o := s.others[fixtureID]; o == nil || o.t.pane != "%3" || o.t.server != ourSocket {
+		t.Fatalf("outside session %+v", o)
+	}
+}
+
+func TestHookWithoutTmuxKeepsNoPane(t *testing.T) {
+	s, _ := newTestSupervisor(t)
+	if err := s.Hook("", "", fixture(t, "02-prompt.json", "/Users/owner")); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if o := s.others[fixtureID]; o == nil || o.t.pane != "" || o.t.server != "" {
+		t.Fatalf("outside session %+v", o)
+	}
+}
+
+func TestAnUnusableServerPathIsNotKept(t *testing.T) {
+	for _, tmux := range []string{"relative/sock,1,0", "/tmp/a\x00b,1,0"} {
+		s, _ := newTestSupervisor(t)
+		if err := s.Hook("%7", tmux, fixture(t, "02-prompt.json", "/Users/owner")); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		if o := s.others[fixtureID]; o == nil || o.t.pane != "" || o.t.server != "" {
+			t.Fatalf("%q: outside session %+v", tmux, o)
+		}
+		s.mu.Unlock()
+	}
+}
