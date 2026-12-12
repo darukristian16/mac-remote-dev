@@ -36,6 +36,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 	"github.com/darukristian16/mac-remote-dev/internal/local"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
+	"github.com/darukristian16/mac-remote-dev/internal/push"
 	"github.com/darukristian16/mac-remote-dev/internal/server"
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 	"github.com/darukristian16/mac-remote-dev/internal/transcripts"
@@ -118,7 +119,15 @@ func main() {
 	if *uploads == "" {
 		*uploads = defaultUploads(cfg.Projects.Home())
 	}
-	cfg.Sessions = sessions.New(sessions.Options{Programs: progs, OnChange: func() { cfg.Hub.Notify("sessions") },
+	// Without its file the Console still serves; the page says notifications are not available.
+	var onEvent func(sessions.Event)
+	if p, err := push.Open(filepath.Join(filepath.Dir(confFile), "push.json")); err != nil {
+		log.Printf("warning: %v; no notifications until this is fixed", err)
+	} else {
+		cfg.Push = p
+		onEvent = server.Notices(ctx, p, cfg.Projects.Home())
+	}
+	cfg.Sessions = sessions.New(sessions.Options{Programs: progs, OnEvent: onEvent, OnChange: func() { cfg.Hub.Notify("sessions") },
 		ProjectOf: cfg.Projects.Of, Board: filepath.Join(filepath.Dir(confFile), "sessions.json"), Uploads: *uploads,
 		Home: cfg.Projects.Home()})
 	go cfg.Sessions.Run(ctx)
