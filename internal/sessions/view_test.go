@@ -165,7 +165,7 @@ func TestOpenViewOnAnotherServerLeavesTheOwnersTmuxAsItWas(t *testing.T) {
 	if views(own) != nil {
 		t.Fatalf("a view on the Console's server: %v", views(own))
 	}
-	for opt, want := range map[string]string{"status": "off", "prefix": "None", "prefix2": "None", "key-table": "cvnone"} {
+	for opt, want := range map[string]string{"status": "off", "prefix": "None", "prefix2": "None", "key-table": "cvnone", "detach-on-destroy": "on"} {
 		if got := run("show-options", "-v", "-t", "="+viewName+":", opt); got != want {
 			t.Errorf("%s is %q, want %q", opt, got, want)
 		}
@@ -1946,5 +1946,196 @@ func TestAFailedConsoleOffLeavesTheViews(t *testing.T) {
 	}
 	if _, _, err := s.OpenView(context.Background(), fixtureID); err != nil {
 		t.Fatalf("the Console stayed on but refuses: %v", err)
+	}
+}
+
+// With detach-on-destroy off in the owner's config, the client of a destroyed session moves to another
+// session, with the owner's keys. The view sets it on for itself: its client leaves instead.
+func TestADestroyedViewTakesItsClientNowhere(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	run("set-option", "-g", "detach-on-destroy", "off")
+	claudeWin := run("display-message", "-p", "-t", pane, "#{window_id}")
+
+	// Control: a session without the option, so the test can see a move.
+	run("new-session", "-d", "-s", "plain", "sleep", "600", ";", "link-window", "-k", "-s", claudeWin, "-t", "=plain:^")
+	c := attach(t, sock, "plain")
+	eventually(t, 3*time.Second, "plain attached", func() bool { return clientSession(run, c) == "plain" })
+	run("kill-session", "-t", "=plain")
+	eventually(t, 3*time.Second, "control: the client moved to another session", func() bool {
+		at := clientSession(run, c)
+		return at != "" && at != "plain"
+	})
+	_ = c.cmd.Process.Kill()
+
+	s, _ := viewSupervisor(t)
+	quietWatcher(s)
+	hookFrom(t, s, sock, pane)
+	v, _, err := s.OpenView(context.Background(), fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c = attach(t, sock, v.Name)
+	eventually(t, 3*time.Second, "view attached", func() bool { return clientSession(run, c) == v.Name })
+	s.CloseView(context.Background(), v)
+	eventually(t, 3*time.Second, "the client left with the view", func() bool { return clientSession(run, c) == "" })
+}
+
+// The owner unlinks Claude's window from their session, so the view alone holds it, and a second window
+// appears in the view: the check of a live view moves that one and never Claude's. Removing the view
+// still moves Claude's window out, which keeps Claude running.
+func TestTheCheckNeverMovesClaudesWindowOutOfALiveView(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	s, _ := viewSupervisor(t)
+	quietWatcher(s)
+	hookFrom(t, s, sock, pane)
+	ctx := context.Background()
+	v, left, err := s.OpenView(ctx, fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run("unlink-window", "-t", "=odoo-dev:claude")
+	run("new-window", "-d", "-t", "="+v.Name+":", "-n", "stray", "sleep", "600")
+	s.mu.Lock()
+	u := s.views[viewKey(v)]
+	s.mu.Unlock()
+	if end, why := s.viewCheck(ctx, u); end {
+		t.Fatalf("the view closed: %v", why)
+	}
+	if at, alive := windowOf(run, "stray"); at != "odoo-dev" || !alive {
+		t.Fatalf("the new window is in %q (running: %v)", at, alive)
+	}
+	if got := run("display-message", "-p", "-t", "="+v.Name+":", "#{pane_id} #{session_windows}"); got != pane+" 1" {
+		t.Fatalf("the view shows %q, Claude is %s", got, pane)
+	}
+	if isClosed(left) {
+		t.Fatal("left closed")
+	}
+	s.CloseView(ctx, v)
+	if at, alive := windowOf(run, "claude"); at != "odoo-dev" || !alive {
+		t.Fatalf("Claude's window is in %q (running: %v)", at, alive)
+	}
+}
+
+// failTmux makes the Console's tmux fail every command whose arguments match the shell pattern, until
+// the returned func is called.
+func failTmux(t *testing.T, s *Supervisor, pattern string) (restore func()) {
+	t.Helper()
+	w := s.o.Programs[hostprog.Tmux]
+	b, err := os.ReadFile(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := "#!/bin/sh\ncase \"$*\" in " + pattern + ") echo 'refused' >&2; exit 1;; esac\n"
+	write := func(body string) {
+		if err := os.WriteFile(w, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(strings.Replace(string(b), "#!/bin/sh\n", guard, 1))
+	return func() { write(string(b)) }
+}
+
+// A window that cannot be moved out of a view keeps the view: nothing is killed, the other windows are
+// still moved, a later Open makes nothing over it, and a later sweep moves what is left.
+func TestAViewWhoseWindowsCannotBeMovedIsNotKilled(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		// fail is the tmux command that fails, for the view and its first stray window.
+		fail func(view, first string) string
+		// stuck is where the second stray is after the failed removal: the view if nothing was listed.
+		stuck  string
+		remove func(s *Supervisor, v View)
+	}{
+		{"close, a move fails", failMove, "odoo-dev", func(s *Supervisor, v View) { s.CloseView(context.Background(), v) }},
+		{"sweep, a move fails", failMove, "odoo-dev", func(s *Supervisor, v View) { s.SweepViews(context.Background()) }},
+		{"close, the list fails", failList, viewName, func(s *Supervisor, v View) { s.CloseView(context.Background(), v) }},
+		{"sweep, the list fails", failList, viewName, func(s *Supervisor, v View) { s.SweepViews(context.Background()) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sock, run := newServer(t)
+			pane := ownerSession(run, "sleep 600")
+			s, _ := viewSupervisor(t)
+			quietWatcher(s)
+			hookFrom(t, s, sock, pane)
+			ctx := context.Background()
+			v, _, err := s.OpenView(ctx, fixtureID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := run("new-window", "-d", "-t", "="+v.Name+":", "-n", "stray1", "-P", "-F", "#{window_id}", "sleep", "600")
+			run("new-window", "-d", "-t", "="+v.Name+":", "-n", "stray2", "sleep", "600")
+			restore := failTmux(t, s, c.fail(v.Name, first))
+			kept := func(when string) {
+				t.Helper()
+				if !hasSession(run, v.Name) {
+					t.Fatalf("%s: the view was killed", when)
+				}
+				if at, alive := windowOf(run, "stray1"); at != v.Name || !alive {
+					t.Fatalf("%s: stray1 is in %q (running: %v)", when, at, alive)
+				}
+				if at, alive := windowOf(run, "stray2"); at != c.stuck || !alive {
+					t.Fatalf("%s: stray2 is in %q (running: %v), want %s", when, at, alive, c.stuck)
+				}
+			}
+			c.remove(s, v)
+			kept("removed")
+			// The view is still there: an Open makes nothing over it.
+			if _, _, err := s.OpenView(ctx, fixtureID); err == nil {
+				t.Fatal("opened over a view whose windows could not be moved")
+			}
+			kept("opened again")
+
+			restore()
+			s.SweepViews(ctx)
+			if hasSession(run, v.Name) {
+				t.Fatal("the later sweep left the view")
+			}
+			for _, name := range []string{"stray1", "stray2"} {
+				if at, alive := windowOf(run, name); at != "odoo-dev" || !alive {
+					t.Fatalf("%s is in %q (running: %v)", name, at, alive)
+				}
+			}
+		})
+	}
+}
+
+func failMove(view, first string) string {
+	return `*"move-window -d -s =` + view + ":" + first + ` -t"*`
+}
+
+func failList(string, string) string { return `*"list-windows -a"*` }
+
+// destroy-unattached would remove a view when its client leaves, with a window the check could not
+// move: a failed move turns it off for that view.
+func TestAViewWithAnUnmovableWindowStaysWhenItsClientLeaves(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	s, _ := viewSupervisor(t)
+	quietWatcher(s)
+	hookFrom(t, s, sock, pane)
+	ctx := context.Background()
+	v, left, err := s.OpenView(ctx, fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := attach(t, sock, v.Name)
+	eventually(t, 3*time.Second, "view attached", func() bool { return clientSession(run, c) == v.Name })
+	first := run("new-window", "-d", "-t", "="+v.Name+":", "-n", "stray", "-P", "-F", "#{window_id}", "sleep", "600")
+	failTmux(t, s, failMove(v.Name, first))
+	s.mu.Lock()
+	u := s.views[viewKey(v)]
+	s.mu.Unlock()
+	if end, why := s.viewCheck(ctx, u); end {
+		t.Fatalf("the view closed: %v", why)
+	}
+	if got := run("display-message", "-p", "-t", "="+v.Name+":", "#{pane_id}"); got != pane || isClosed(left) {
+		t.Fatalf("the view shows %s, Claude is %s", got, pane)
+	}
+	_ = c.cmd.Process.Kill()
+	eventually(t, 3*time.Second, "the client gone", func() bool { return clientSession(run, c) == "" })
+	if at, alive := windowOf(run, "stray"); at != v.Name || !alive {
+		t.Fatalf("the window is in %q (running: %v)", at, alive)
 	}
 }

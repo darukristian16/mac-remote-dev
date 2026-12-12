@@ -243,7 +243,9 @@ func (s *Supervisor) OpenView(ctx context.Context, id string) (View, <-chan stru
 		s.dropView(u)
 		s.mu.Unlock()
 		u.leave(ClaudeLeft)
-		s.killView(tctx, u.v, u.home)
+		if err := s.killView(tctx, u.v, u.home); err != nil {
+			return View{}, nil, err // its windows are not all moved out: make nothing over it
+		}
 		u = nil
 	}
 	exists, ours, err := s.viewState(tctx, v)
@@ -254,7 +256,10 @@ func (s *Supervisor) OpenView(ctx context.Context, id string) (View, <-chan stru
 		return View{}, nil, refused(whyNotView) // the owner's own session: never touched
 	}
 	if u == nil && exists {
-		s.killView(tctx, v, "") // one an earlier Console left behind
+		// One left behind, by an earlier Console or by a removal that failed.
+		if err := s.killView(tctx, v, ""); err != nil {
+			return View{}, nil, err // makeView would remove it, windows and all
+		}
 	}
 	if u == nil || !exists {
 		// A new view, or one tmux removed when its last client left: (re)make it, locked.
@@ -321,7 +326,7 @@ func (s *Supervisor) CloseView(ctx context.Context, v View) {
 	}
 	s.mu.Unlock()
 	if last {
-		s.killView(ctx, u.v, u.home)
+		_ = s.killView(ctx, u.v, u.home) // a view it could not remove is left for a sweep or an Open
 	}
 }
 
@@ -363,8 +368,10 @@ func (s *Supervisor) SweepViews(ctx context.Context) {
 		if err == nil {
 			for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
 				if f := strings.Split(l, "\t"); len(f) == 3 && f[2] != "" && sessionID.MatchString(f[0]) && viewNames.MatchString(f[1]) {
-					s.rescueStrays(sctx, View{Server: srv, Name: f[1]}, homes[srv+"\x00"+f[1]]) // windows made in it since: kept
-					_, _ = s.tmuxOn(sctx, srv, "kill-session", "-t", f[0])
+					// Windows made in it since are kept: unless all are moved out, so is the view.
+					if _, err := s.rescueStrays(sctx, View{Server: srv, Name: f[1]}, homes[srv+"\x00"+f[1]], ""); err == nil {
+						_, _ = s.tmuxOn(sctx, srv, "kill-session", "-t", f[0])
+					}
 				}
 			}
 		}
@@ -492,6 +499,9 @@ func (s *Supervisor) makeView(ctx context.Context, v View, f paneFacts) error {
 		// A global destroy-unattached on (the owner's config) would remove the view at once; the
 		// client-attached hook turns it on.
 		"set-option", "-t", target, "destroy-unattached", "off", ";",
+		// A global detach-on-destroy off in the owner's config would move the Phone's client into a
+		// session of theirs, with their keys, when the view goes.
+		"set-option", "-t", target, "detach-on-destroy", "on", ";",
 		"set-option", "-t", target, tagView, "1", ";",
 		"set-option", "-t", target, "status", "off", ";",
 		"set-option", "-t", target, "prefix", "None", ";",
@@ -565,15 +575,19 @@ func (s *Supervisor) viewState(ctx context.Context, v View) (exists, ours bool, 
 // killView removes the view v, if its server may be run and the session of that name is tagged as a
 // view, after moving out the windows made in it since (rescueStrays): the tag is checked and the
 // session killed in one tmux command, so a session of the owner's with the name is never killed. It
-// runs even when ctx has ended, for at most hostTimeout.
-func (s *Supervisor) killView(ctx context.Context, v View, home string) {
+// runs even when ctx has ended, for at most hostTimeout. When the windows could not be listed or
+// moved, it kills nothing and returns why.
+func (s *Supervisor) killView(ctx context.Context, v View, home string) error {
 	if !viewNames.MatchString(v.Name) || s.viewRefusal(v.Server) != "" {
-		return
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostTimeout)
 	defer cancel()
-	s.rescueStrays(ctx, v, home)
+	if _, err := s.rescueStrays(ctx, v, home, ""); err != nil {
+		return err
+	}
 	s.killTagged(ctx, v)
+	return nil
 }
 
 // killTagged is killView without moving any window out first: for a view that makeView could not
@@ -595,13 +609,24 @@ func (s *Supervisor) killTagged(ctx context.Context, v View) {
 // Such a window was made in the view after it was: tmux makes a window that a program in Claude's
 // pane asks for (`tmux new-window`) in the session last used of those holding the pane, which is the
 // view while the Phone types (measured, tmux 3.8), or the owner made or moved one there. Removing the
-// view would destroy it; the Console never does. It reports whether such a window stays in the view:
-// when the owner ended their session, there is nowhere to put it, and it stays (Claude's window too,
-// if it is the view's alone then). Only a tagged view is touched.
-func (s *Supervisor) rescueStrays(ctx context.Context, v View, home string) (left bool) {
+// view would destroy it; the Console never does. The window keep is never moved: a live view's check
+// gives Claude's window, which the view alone holds if the owner unlinked it from their session. With
+// keep "" (the view is being removed) Claude's window is moved as any other, which keeps Claude.
+//
+// left reports that such a window stays in the view because there is nowhere to put it: the owner
+// ended their session (Claude's window stays too, if it is the view's alone then). err is set when the
+// windows could not be listed or one could not be moved: the view must then not be killed, and its
+// destroy-unattached is turned off so that its client leaving does not remove it either. Each window
+// is moved on its own, so one that fails does not leave the rest. Only a tagged view is touched.
+func (s *Supervisor) rescueStrays(ctx context.Context, v View, home, keep string) (left bool, err error) {
+	defer func() {
+		if err != nil {
+			_, _ = s.tmuxOn(ctx, v.Server, "set-option", "-t", "="+v.Name+":", "destroy-unattached", "off")
+		}
+	}()
 	out, err := s.tmuxOn(ctx, v.Server, "list-windows", "-a", "-F", "#{session_id}\t#{session_name}\t#{"+tagView+"}\t#{window_id}")
 	if err != nil {
-		return false
+		return false, err
 	}
 	var mine []string             // the view's windows
 	held := map[string]bool{}     // windows another session holds
@@ -627,38 +652,33 @@ func (s *Supervisor) rescueStrays(ctx context.Context, v View, home string) (lef
 		}
 	}
 	if !tagged {
-		return false
+		return false, nil
 	}
 	dest := ""
 	var strays []string
 	for _, w := range mine {
 		switch {
-		case !held[w]:
+		case !held[w] && w != keep:
 			strays = append(strays, w)
 		case dest == "":
 			dest = owners[w]
 		}
 	}
 	if len(strays) == 0 {
-		return false
+		return false, nil
 	}
 	if dest == "" && untagged[home] {
 		dest = home
 	}
 	if dest == "" {
-		return true
+		return true, nil
 	}
-	var args []string
 	for _, w := range strays {
-		if len(args) > 0 {
-			args = append(args, ";")
+		if _, e := s.tmuxOn(ctx, v.Server, "move-window", "-d", "-s", "="+v.Name+":"+w, "-t", dest+":"); e != nil && err == nil {
+			err = e
 		}
-		args = append(args, "move-window", "-d", "-s", "="+v.Name+":"+w, "-t", dest+":")
 	}
-	if _, err := s.tmuxOn(ctx, v.Server, args...); err != nil {
-		return true
-	}
-	return false
+	return false, err
 }
 
 // watchView checks u every ViewPoll (viewCheck) until it must close; then it closes u.left and, if u
@@ -705,10 +725,12 @@ func (s *Supervisor) viewCheck(ctx context.Context, u *viewUse) (bool, ViewEnd) 
 	f, ok := read()
 	if ok && f[6] != "1" {
 		// A window was made in the view or moved into it: it goes to the owner's session, and the view
-		// shows Claude's window again. With nowhere to put it, both stay, the view on Claude's window.
-		if s.rescueStrays(ctx, u.v, u.home) {
-			if w, err := s.tmuxOn(ctx, u.srv, "display-message", "-p", "-t", u.pane, "#{window_id}"); err == nil {
-				_, _ = s.tmuxOn(ctx, u.v.Server, "select-window", "-t", "="+u.v.Name+":"+strings.TrimSpace(w))
+		// shows Claude's window again. With nowhere to put it, or a move that failed (tried again at the
+		// next check), both stay, the view on Claude's window. Claude's window is never the one moved.
+		if w, err := s.tmuxOn(ctx, u.srv, "display-message", "-p", "-t", u.pane, "#{window_id}"); err == nil {
+			claude := strings.TrimSpace(w)
+			if left, err := s.rescueStrays(ctx, u.v, u.home, claude); left || err != nil {
+				_, _ = s.tmuxOn(ctx, u.v.Server, "select-window", "-t", "="+u.v.Name+":"+claude)
 			}
 		}
 		f, ok = read()
@@ -748,7 +770,7 @@ func (s *Supervisor) endViews(ctx context.Context, why ViewEnd, match func(u *vi
 	s.mu.Unlock()
 	for _, u := range ended {
 		u.leave(why)
-		s.killView(ctx, u.v, u.home)
+		_ = s.killView(ctx, u.v, u.home) // a view it could not remove is left for a sweep or an Open
 	}
 }
 
