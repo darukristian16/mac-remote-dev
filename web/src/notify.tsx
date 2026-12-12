@@ -6,6 +6,7 @@ import { Bell, BellOff, Send } from 'lucide-preact';
 import { useEffect, useState } from 'preact/hooks';
 import { ApiError, get, post } from './api';
 import { openScreens } from './nav';
+import type { ServiceList } from './services';
 import type { Session } from './sessions';
 import { Store, useStore } from './store';
 import { FieldError } from './ui/Field';
@@ -92,10 +93,20 @@ async function sendTest() {
   await post('/api/push/test', { endpoint: sub?.endpoint ?? '' });
 }
 
-/** Opens what a notification is about: the session's Terminal screen, or the Sessions tab if it cannot open. */
+/**
+ * Opens what a notification is about: a session's Terminal screen or a container's screen; or the
+ * tab, if that one cannot open.
+ */
 async function openFrom(url: string) {
-  const id = new URL(url, location.origin).searchParams.get('open')?.match(/^session:(.+)$/)?.[1];
+  const [, what, id] = new URL(url, location.origin).searchParams.get('open')?.match(/^(session|service):(.+)$/) ?? [];
   if (!id) return;
+  if (what === 'service') {
+    let list: ServiceList = { groups: [] };
+    try { list = await get<ServiceList>('/api/services'); } catch { /* the Services tab, with the banner */ }
+    const there = list.groups.some((g) => g.services.some((s) => s.id === id));
+    openScreens('services', there ? [{ s: 'service', id }] : []);
+    return;
+  }
   let list: Session[] = [];
   try { list = (await get<{ sessions: Session[] }>('/api/sessions')).sessions; } catch { /* the Sessions tab, with the banner */ }
   const x = list.find((s) => s.id === id);
@@ -154,7 +165,7 @@ export function NotificationsSheet({ open }: { open: boolean }) {
               {busy === 'on' ? <span class="spin" aria-hidden="true" /> : <Icon of={Bell} />}On
             </button>
           </div>
-          <p class="meta">When a Claude session needs you, is done or has failed. The choice is kept on this device only.</p>
+          <p class="meta">When a Claude session needs you, is done or has failed, or a container crashes or turns unhealthy. The choice is kept on this device only.</p>
           {state === 'on' && (
             <button type="button" class="btn btn-block" onClick={() => void run('test', sendTest)} disabled={!online || !!busy} aria-busy={busy === 'test'}>
               {busy === 'test' ? <><span class="spin" aria-hidden="true" /><span class="sr">Sending</span></> : <><Icon of={Send} />Send a test notification</>}

@@ -30,10 +30,11 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/local"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
 	"github.com/darukristian16/mac-remote-dev/internal/push"
-	"github.com/darukristian16/mac-remote-dev/internal/testkit/pushfake"
-	"github.com/darukristian16/mac-remote-dev/internal/sessions"
-	"github.com/darukristian16/mac-remote-dev/internal/transcripts"
 	"github.com/darukristian16/mac-remote-dev/internal/server"
+	"github.com/darukristian16/mac-remote-dev/internal/services"
+	"github.com/darukristian16/mac-remote-dev/internal/sessions"
+	"github.com/darukristian16/mac-remote-dev/internal/testkit/pushfake"
+	"github.com/darukristian16/mac-remote-dev/internal/transcripts"
 )
 
 // Devices the harness knows. Laptop and Phone are on the allow-list; Stranger is a tailnet device
@@ -82,6 +83,8 @@ type Options struct {
 	// Poll is how often the Console reads the Host's tmux sessions; default 20ms. A long one shows
 	// what the Console knows without a poll's help.
 	Poll time.Duration
+	// Services watches the fake docker's containers.
+	Services bool
 	// Push turns notifications on, sent to this stand-in push service.
 	Push *pushfake.Service
 }
@@ -149,12 +152,26 @@ func Start(t testing.TB, o Options) *Console {
 	ctx, cancel := context.WithCancel(context.Background())
 	var pusher *push.Service
 	var onEvent func(sessions.Event)
+	var notices *server.Notices
 	if o.Push != nil {
 		if pusher, err = push.Open(filepath.Join(filepath.Dir(o.Config), "push.json")); err != nil {
 			t.Fatal(err)
 		}
 		pusher.Client, pusher.Allowed = o.Push.Client(), o.Push.Allowed
-		onEvent = server.Notices(ctx, pusher, o.Home)
+		notices = server.NewNotices(ctx, pusher, o.Home)
+		onEvent = notices.Session
+	}
+	var sw *services.Watcher
+	if o.Services {
+		so := services.Options{Docker: progs[hostprog.Docker], State: filepath.Join(filepath.Dir(o.Config), "services.json"),
+			Poll: 100 * time.Millisecond, OnChange: func() { hub.Notify("services") }}
+		if notices != nil {
+			so.OnEvent = notices.Service
+		}
+		sw = services.New(so)
+		swDone := make(chan struct{})
+		go func() { sw.Run(ctx); close(swDone) }()
+		t.Cleanup(func() { cancel(); <-swDone })
 	}
 	ss := sessions.New(sessions.Options{OnEvent: onEvent, Programs: progs, Shell: o.Shell, Poll: o.Poll,
 		Board: filepath.Join(filepath.Dir(o.Config), "sessions.json"), Boot: o.Boot,
@@ -179,7 +196,7 @@ func Start(t testing.TB, o Options) *Console {
 	go func() { _ = local.Serve(sockCtx, ln, local.Handler(ss)); close(sockDone) }()
 	h := server.New(server.Config{
 		Resolver: Resolver, Allow: []string{Laptop, Phone}, Programs: progs,
-		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat, Projects: ps, Sessions: ss, Hub: hub, Push: pusher,
+		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat, Projects: ps, Sessions: ss, Hub: hub, Push: pusher, Services: sw,
 		Transcripts: transcripts.New(filepath.Join(o.Home, ".claude", "projects")),
 	})
 	s := httptest.NewServer(h)
@@ -309,6 +326,7 @@ type Rule struct {
 	Requires string   `json:"requires,omitempty"` // play only while this flag is set
 	Creates  string   `json:"creates,omitempty"`  // set this flag when played
 	Removes  string   `json:"removes,omitempty"`  // clear this flag when played
+	Follow   string   `json:"follow,omitempty"`   // keep printing what is appended to this file in the fakes folder
 }
 
 // Fakes is a folder holding one fake per external program.

@@ -3,6 +3,7 @@ import type { LucideIcon } from 'lucide-preact';
 import { Boxes, Folder, FolderGit2, House, SquareTerminal } from 'lucide-preact';
 import { Icon } from './Icon';
 import { PilotLight, StatusShape } from './StatusShape';
+import { ToastHost } from './Toast';
 import { selectTab, type Tab } from '../nav';
 
 const TABS: { tab: Tab; label: string; icon: LucideIcon }[] = [
@@ -49,6 +50,7 @@ export function Shell({ tab, screenKey, dir, children, sheet, badges }: {
     <>
       <div class={`screen screen-${dir}`} key={screenKey}>{children}</div>
       <TabBar tab={tab} badges={badges} />
+      <ToastHost />
       {sheet}
     </>
   );

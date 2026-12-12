@@ -1,10 +1,10 @@
 /**
- * The screens of this slice. Projects live in projects.tsx, the Sessions board in sessions.tsx; the root screens of Services and Files
- * are empty until their slices land; Home has the Host pill, which opens the Host screen (settings and licences for now).
+ * The screens of this slice. Projects live in projects.tsx, the Sessions board in sessions.tsx; the root screen of Files is
+ * empty until its slice lands; Home has the Host pill, which opens the Host screen (settings and licences for now).
  */
 import type { LucideIcon } from 'lucide-preact';
 import { useEffect, useState } from 'preact/hooks';
-import { Bell, Boxes, ChevronRight, Folder, House, Monitor, Moon, Palette, Scale, Sun } from 'lucide-preact';
+import { Bell, ChevronRight, Folder, House, Monitor, Moon, Palette, Scale, Sun } from 'lucide-preact';
 import { AppBar } from './ui/AppBar';
 import { Icon } from './ui/Icon';
 import { Empty, NavRow, Page, Section } from './ui/Page';
@@ -12,6 +12,7 @@ import { SkeletonRows } from './ui/SkeletonRows';
 import { PilotLight, StatusLabel } from './ui/StatusShape';
 import { Sheet } from './ui/Sheet';
 import { HiddenProjects, ProjectScreen, Projects } from './projects';
+import { ServiceScreen, Services } from './services';
 import { ScrollbackScreen, SessionScreen, SessionsBoard } from './sessions';
 import { getText, hostInfo, link } from './api';
 import { openSheet, push, type Screen } from './nav';
@@ -36,14 +37,6 @@ function Home() {
   return (
     <Page bar={<AppBar title="Home" actions={<HostPill />} />}>
       <Empty icon={House} title="Nothing to show yet" body="What needs you, Pinned projects and recent Quick commands will appear here." />
-    </Page>
-  );
-}
-
-function Services() {
-  return (
-    <Page bar={<AppBar title="Services" />}>
-      <Empty icon={Boxes} title="No Services listed yet" body="Containers, grouped by Compose project, and dev servers will be listed here." />
     </Page>
   );
 }
@@ -152,6 +145,7 @@ export function renderScreen(s: Screen) {
     case 'host': return <Host />;
     case 'licences': return <Licences />;
     case 'licence': return <Licence id={s.id} />;
+    case 'service': return <ServiceScreen id={s.id} />;
     case 'project': return <ProjectScreen id={s.id} />;
     case 'hidden': return <HiddenProjects />;
     case 'session': return <SessionScreen id={s.id} seen={s.seen} />;

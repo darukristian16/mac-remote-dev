@@ -140,7 +140,7 @@ function projectOf(x: Session): Project | undefined {
 
 // ---- a session's row: on the board and on its Project's screen -------------------------------------
 /** Re-renders every 30 s, so the rows' ages stay true. */
-function useMinuteTick() {
+export function useMinuteTick() {
   const [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 30_000); return () => clearInterval(t); }, []);
 }
