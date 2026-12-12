@@ -4,7 +4,7 @@
 
 **Blocked by:** 16
 
-**Status:** ready-for-agent
+**Status:** first part built (install, and push for Claude sessions), needs Phone check; the other four events after 07, 14, 15 and 16
 
 - [ ] Install on the Phone shows the pilot-light icon and opens full screen (manual)
 - [ ] Push for: Claude session Needs you, Done, Failed (one tag per session, so a newer one replaces the older; tapping opens the Terminal screen); Service Crashed or Unhealthy, Quick command finished, disk nearly full, Tailscale signed out; tapping opens the matching screen
@@ -12,3 +12,5 @@
 - [ ] API-seam test asserts a push is sent per event (fake push endpoint); manual check on the Phone
 
 Spec: `.scratch/console/SPEC.md`.
+
+**Notes (2026-12-12):** built ahead of 16, which the three Claude session events do not need; design in `docs/superpowers/specs/2026-12-12-push-and-install-design.md`. The boxes stay open until the Phone check (runbook section 11) and the other events. New events call `push.Service.Send` as `server.Notices` does. Allow and Deny on a notification (issue 23) are not built.
