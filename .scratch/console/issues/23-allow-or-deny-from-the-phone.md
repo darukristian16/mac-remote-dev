@@ -8,7 +8,7 @@
 
 - [x] Design the fail-safe: timeout, no answer means no decision, never "allow" by default
 - [x] Allow / Deny from the board row
-- [ ] By hand with real `claude`, for a Console session and a Ghostty session: the buttons appear, Allow and Deny work and the terminal prompt disappears; answering in the terminal first takes the buttons away
+- [ ] By hand with real `claude`, for a Console session and a Ghostty session: the buttons appear, Allow and Deny work and the terminal prompt disappears; answering in the terminal first takes the buttons away. Done on the Phone for a Console session: buttons, Allow, ten-minute timeout, terminal first (owner's word). Left: Deny, a Ghostty session
 - [ ] Allow / Deny from the notification (after 17)
 - [x] Tests for timeout, Console off and a decision arriving after the prompt was answered in the terminal
 
