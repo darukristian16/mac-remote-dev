@@ -96,6 +96,8 @@ button.row-main:active { background: var(--surface-2); }
 .row-text { flex: 1; min-width: 0; }
 .row-title { display: block; font: var(--t-row); }
 .row-meta { display: block; font: var(--t-meta); color: var(--text-3); }
+.row-status { color: var(--text); }
+.section > .field-err { padding: 0 var(--s-1) var(--s-2); }
 .row-value { font: var(--t-meta); color: var(--text-2); flex: none; }
 .row-chev { color: var(--text-3); flex: none; }
 .row-meta.mono { font: var(--t-code); }
@@ -333,3 +335,17 @@ main.has-action { padding-bottom: calc(var(--target) + 2 * var(--s-3)); }
 @media (min-width: 900px) {
   .tab-badge { position: static; margin-left: auto; background: none; }
 }
+
+/* ---- toast ------------------------------------------------------------------------------------ */
+.toasts { position: fixed; left: var(--s-3); right: var(--s-3); bottom: calc(var(--tabbar) + env(safe-area-inset-bottom) + var(--s-3)); z-index: 60; display: flex; justify-content: center; pointer-events: none; }
+body:has(.actionbar) .toasts { bottom: calc(var(--tabbar) + var(--row) + env(safe-area-inset-bottom) + var(--s-5)); }
+.toast {
+  pointer-events: auto; display: flex; align-items: center; gap: var(--s-3); width: 100%; max-width: 520px; min-height: var(--row);
+  padding: var(--s-2) var(--s-2) var(--s-2) var(--s-4); border-radius: var(--r-md); background: var(--text); color: var(--bg);
+  box-shadow: var(--shadow); animation: toast-in var(--dur-move) var(--ease-enter);
+}
+.toast > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.toast > .btn { background: none; color: inherit; text-decoration: underline; }
+@keyframes toast-in { from { transform: translateY(12px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+@media (min-width: 900px) { .toasts { left: var(--rail); } .toasts, body:has(.actionbar) .toasts { bottom: calc(var(--s-8) + var(--row)); } }

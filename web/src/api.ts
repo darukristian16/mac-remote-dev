@@ -19,6 +19,8 @@ export const hostInfo = new Store<HostInfo | null>(null);
 export const projectsChanged = new Store<number>(0);
 /** Counts the stream's "sessions" events: a Claude session started or ended on the Host. */
 export const sessionsChanged = new Store<number>(0);
+/** Counts the stream's "services" events: a container changed on the Host. */
+export const servicesChanged = new Store<number>(0);
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -103,6 +105,7 @@ export function connect() {
   es.addEventListener('ping', () => { seen(); arm(); });
   es.addEventListener('projects', () => { seen(); arm(); projectsChanged.update((n) => n + 1); });
   es.addEventListener('sessions', () => { seen(); arm(); sessionsChanged.update((n) => n + 1); });
+  es.addEventListener('services', () => { seen(); arm(); servicesChanged.update((n) => n + 1); });
   es.onerror = () => {
     lost();
     // The browser retries on its own while CONNECTING; a CLOSED stream (e.g. a 403 or 5xx) needs us.

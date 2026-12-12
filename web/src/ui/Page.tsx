@@ -30,10 +30,10 @@ export function Page({ bar, action, children }: { bar: ComponentChildren; action
   );
 }
 
-export function Section({ title, children }: { title?: string; children: ComponentChildren }) {
+export function Section({ title, action, children }: { title?: string; action?: ComponentChildren; children: ComponentChildren }) {
   return (
     <section class="section">
-      {title && <div class="section-head"><h2>{title}</h2></div>}
+      {title && <div class="section-head"><h2>{title}</h2>{action}</div>}
       {children}
     </section>
   );

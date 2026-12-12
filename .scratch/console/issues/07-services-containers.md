@@ -4,7 +4,7 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** built, needs Phone check
 
 - [ ] Containers appear grouped by their Compose project label; statuses update live over SSE
 - [ ] Status mapping: running (and health `starting`) is Running; failing health check is Unhealthy; a die without a preceding stop or kill, or a restart loop, is Crashed; stopped on request, exited cleanly or created is Stopped
@@ -13,3 +13,5 @@
 - [ ] API-seam tests with a fake `docker` (including its event stream) cover every status and action
 
 Spec: `.scratch/console/SPEC.md`.
+
+**Notes (2026-12-12):** differs from the text above in two places. Restart all skips Stopped containers, or one-time jobs would run again (owner approved). A failed action shows Docker's reason; the way to the logs comes with issue 08. An extra status, Exited (n), is for a container that failed while the Console was not watching. Docker keeps under a minute of events on this Host (health checks fill it), so why a container ended is kept in `services.json`. Crashed and Unhealthy notifications (issue 17) are sent.

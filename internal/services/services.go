@@ -40,6 +40,8 @@ type Service struct {
 	Group    string `json:"group"`
 	Status   Status `json:"status"`
 	ExitCode int    `json:"exit_code,omitempty"`
+	// Up is set while Docker runs or restarts it: it can be stopped.
+	Up bool `json:"up,omitempty"`
 	// Since is when it started, or when it ended.
 	Since time.Time `json:"since,omitzero"`
 	// Port is its first published TCP port on the Host.
@@ -395,6 +397,7 @@ func (w *Watcher) judge(c inspected, now time.Time) (x Service, recorded bool) {
 	}
 	w.signal[c.ID] = c.Config.StopSignal
 	x.Port = port(c)
+	x.Up = c.State.Status == "running" || c.State.Status == "restarting"
 	switch c.State.Status {
 	case "running":
 		switch {
