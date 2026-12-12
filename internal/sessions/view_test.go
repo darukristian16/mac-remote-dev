@@ -308,7 +308,7 @@ func TestTwoOpensShareOneViewAndTheLastCloseRemovesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v1 != v2 || l1 != l2 {
+	if v1.Server != v2.Server || v1.Name != v2.Name || l1 != l2 {
 		t.Fatalf("two views: %+v %+v", v1, v2)
 	}
 	if got := views(run); len(got) != 1 {
@@ -343,14 +343,15 @@ func TestAViewGoneWithItsClientsIsMadeAgainOnTheNextOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	run("kill-session", "-t", "="+v.Name) // as destroy-unattached does when its client drops
-	if _, _, err := s.OpenView(ctx, fixtureID); err != nil {
+	v2, _, err := s.OpenView(ctx, fixtureID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if got := run("show-options", "-v", "-t", "="+v.Name+":", "key-table"); got != "cvnone" {
 		t.Fatalf("remade without its lock: key-table %q", got)
 	}
 	s.CloseView(ctx, v)
-	s.CloseView(ctx, v)
+	s.CloseView(ctx, v2)
 	if hasSession(run, v.Name) {
 		t.Fatal("the view outlived its users")
 	}
@@ -945,5 +946,116 @@ func TestAViewAddsNoKeyBindings(t *testing.T) {
 	}
 	if got := run("list-keys"); got != before {
 		t.Fatal("the owner's key bindings changed")
+	}
+}
+
+// openTwice opens fixtureID's view twice on a fresh owner server.
+func openTwice(t *testing.T) (*Supervisor, func(args ...string) string, View, View) {
+	t.Helper()
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	s, _ := viewSupervisor(t)
+	hookFrom(t, s, sock, pane)
+	v1, _, err := s.OpenView(context.Background(), fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2, _, err := s.OpenView(context.Background(), fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, run, v1, v2
+}
+
+// Task 4 may close one open twice (a defer and an error path): the second close does nothing.
+func TestClosingTheSameViewTwiceLeavesAnotherOpen(t *testing.T) {
+	s, run, v1, v2 := openTwice(t)
+	ctx := context.Background()
+	s.CloseView(ctx, v1)
+	s.CloseView(ctx, v1)
+	if !hasSession(run, v1.Name) {
+		t.Fatal("a second close of one open removed the view under another")
+	}
+	s.CloseView(ctx, v2)
+	if hasSession(run, v1.Name) {
+		t.Fatal("the last close left the view")
+	}
+}
+
+func TestACopyOfAViewClosesOnce(t *testing.T) {
+	s, run, v1, v2 := openTwice(t)
+	ctx := context.Background()
+	c := v1
+	s.CloseView(ctx, v1)
+	s.CloseView(ctx, c)
+	if !hasSession(run, v1.Name) {
+		t.Fatal("a copy closed the same open again")
+	}
+	s.CloseView(ctx, v2)
+	if hasSession(run, v1.Name) {
+		t.Fatal("the last close left the view")
+	}
+}
+
+// Only a View that OpenView handed out closes anything: not a zero one, not one built by name.
+func TestAViewNotFromOpenViewClosesNothing(t *testing.T) {
+	s, run, v1, v2 := openTwice(t)
+	ctx := context.Background()
+	s.CloseView(ctx, View{})
+	s.CloseView(ctx, View{Server: v1.Server, Name: v1.Name})
+	s.CloseView(ctx, View{Server: v1.Server, Name: v1.Name})
+	s.CloseView(ctx, v1)
+	if !hasSession(run, v1.Name) {
+		t.Fatal("a View built by hand closed an open")
+	}
+	s.CloseView(ctx, v2)
+	if hasSession(run, v1.Name) {
+		t.Fatal("the last close left the view")
+	}
+}
+
+// Reconnects (open, close, again) while another open holds the view keep no per-open state.
+func TestReopeningKeepsNoStateForClosedOpens(t *testing.T) {
+	s, _, v1, v2 := openTwice(t)
+	ctx := context.Background()
+	s.CloseView(ctx, v2)
+	for range 5 {
+		ctx2, cancel := context.WithCancel(ctx)
+		v, _, err := s.OpenView(ctx2, fixtureID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.CloseView(ctx, v)
+		cancel()
+	}
+	s.mu.Lock()
+	n := len(s.views[viewKey(v1)].opens)
+	s.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("%d opens kept for one open view", n)
+	}
+	s.CloseView(ctx, v1)
+}
+
+// A view whose row has gone from the board (the board keeps the last 50 ended) is still swept, and
+// whoever waits on it is told.
+func TestSweepViewsKillsAViewWhoseRowWasTrimmed(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	s, _ := viewSupervisor(t)
+	hookFrom(t, s, sock, pane)
+	v, left, err := s.OpenView(context.Background(), fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	delete(s.others, fixtureID)
+	s.mu.Unlock()
+	s.SweepViews(context.Background())
+	if hasSession(run, v.Name) {
+		t.Fatal("a counted view on a server no row names was not swept")
+	}
+	if !isClosed(left) {
+		t.Fatal("a swept view's users were not told")
 	}
 }

@@ -106,6 +106,7 @@ func TestCheckSocketRefusesRegularFileSymlinkAndWritableSocket(t *testing.T) {
 func TestInspectReadsAPane(t *testing.T) {
 	sock, run := newServer(t)
 	pane := run("new-window", "-P", "-F", "#{pane_id}", "sleep 600")
+	settle(run, pane, "sleep 600")
 	s := outsideSupervisor(t, sock, pane)
 	f, ok := s.inspect(context.Background(), sock, pane)
 	if !ok || !f.Exists || f.Command != "sleep" || f.Panes != 1 || !f.Active {
@@ -164,6 +165,7 @@ func TestAtShell(t *testing.T) {
 func TestBoardShowsOpenableForACheckedOutsideSession(t *testing.T) {
 	sock, run := newServer(t)
 	pane := run("new-window", "-P", "-F", "#{pane_id}", "sleep 600")
+	settle(run, pane, "sleep 600")
 	s := outsideSupervisor(t, sock, pane)
 	if x := board(t, s, fixtureID); x.Openable || x.Why != "" {
 		t.Fatalf("before the check: %+v", x)
@@ -186,6 +188,7 @@ func TestBoardSaysStartedOutsideTmuxWithoutAPane(t *testing.T) {
 func TestBoardShowsTheReasonWhenRefused(t *testing.T) {
 	sock, run := newServer(t)
 	pane := run("new-window", "-P", "-F", "#{pane_id}", "sleep 600")
+	settle(run, pane, "sleep 600")
 	run("split-window", "-t", pane, "sleep 600") // the new pane is active, Claude's is not
 	s := outsideSupervisor(t, sock, pane)
 	s.check(context.Background(), true)

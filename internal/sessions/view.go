@@ -42,10 +42,19 @@ const (
 const viewTable = "cvnone"
 
 // View is a view session to attach to: Name on the tmux server Server, "" for the Console's own.
-// Give CloseView the View that OpenView returned.
+// Each OpenView hands out its own View; give that one to CloseView. Closing it again, or a copy of
+// it, does nothing, and so does closing a View OpenView did not hand out. Two Views of one view are
+// not equal: compare Server and Name, never Views.
 type View struct {
 	Server, Name string
-	use          *viewUse // the open this View was handed out for
+	open         *viewOpen // the open this View was handed out for
+}
+
+// viewOpen is one OpenView call. Its fields are guarded by s.mu.
+type viewOpen struct {
+	u      *viewUse
+	closed bool
+	after  func() bool // stops the context.AfterFunc that counts its context's end
 }
 
 // viewUse is one view and who uses it. Its fields after users are guarded by s.mu.
@@ -62,7 +71,7 @@ type viewUse struct {
 	watching bool               // a watcher runs and has not been told to stop
 	stop     context.CancelFunc // tells the current watcher to stop
 	done     chan struct{}      // closed when the current watcher has stopped
-	afters   []func() bool      // the context.AfterFunc of each open, released when the view goes
+	opens    map[*viewOpen]bool // the opens not yet closed
 }
 
 func viewKey(v View) string { return v.Server + "\x00" + v.Name }
@@ -124,7 +133,7 @@ func (s *Supervisor) OpenView(ctx context.Context, id string) (View, <-chan stru
 		s.dropView(u)
 		s.mu.Unlock()
 		u.once.Do(func() { close(u.left) })
-		s.killView(tctx, v)
+		s.killView(tctx, u.v)
 		u = nil
 	}
 	exists, err := s.viewExists(tctx, v)
@@ -143,7 +152,7 @@ func (s *Supervisor) OpenView(ctx context.Context, id string) (View, <-chan stru
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if u == nil {
-		u = &viewUse{v: v, key: key, t: t, srv: server, pane: pane, left: make(chan struct{})}
+		u = &viewUse{v: v, key: key, t: t, srv: server, pane: pane, left: make(chan struct{}), opens: map[*viewOpen]bool{}}
 		s.views[key] = u
 	}
 	u.users++
@@ -153,29 +162,39 @@ func (s *Supervisor) OpenView(ctx context.Context, id string) (View, <-chan stru
 		u.stop, u.done, u.watching = stop, make(chan struct{}), true
 		go s.watchView(wctx, u, u.done)
 	}
-	u.afters = append(u.afters, context.AfterFunc(ctx, func() {
+	o := &viewOpen{u: u}
+	u.opens[o] = true
+	o.after = context.AfterFunc(ctx, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if u.live--; u.live <= 0 {
-			s.stopWatch(u)
-		}
-	}))
+		s.unwatchedBy(u) // runs at most once, and then CloseView's o.after() is false
+	})
 	out := v
-	out.use = u
+	out.open = o
 	return out, u.left, nil
 }
 
-// CloseView counts one user of v down and removes the view when none is left. A View whose view has
-// gone already (Claude left, Console off, a new pane) closes nothing.
+// CloseView closes the open v was handed out for, once, and removes the view when no open is left.
+// A View whose view has gone already (Claude left, Console off, a new pane) closes nothing more.
 func (s *Supervisor) CloseView(ctx context.Context, v View) {
+	o := v.open
+	if o == nil {
+		return // not handed out by OpenView
+	}
 	s.viewMu.Lock()
 	defer s.viewMu.Unlock()
 	s.mu.Lock()
-	u := v.use
-	if u == nil {
-		u = s.views[viewKey(v)]
+	u := o.u
+	if o.closed {
+		s.mu.Unlock()
+		return
 	}
-	if u == nil || s.views[u.key] != u {
+	o.closed = true
+	delete(u.opens, o)
+	if o.after() {
+		s.unwatchedBy(u) // its context had not ended: it no longer counts as watching
+	}
+	if s.views[u.key] != u {
 		s.mu.Unlock()
 		return
 	}
@@ -197,9 +216,14 @@ func (s *Supervisor) SweepViews(ctx context.Context) {
 	s.viewMu.Lock() // a view being made now is not swept between its list and its kill
 	defer s.viewMu.Unlock()
 	servers := []string{""}
+	var dropped []*viewUse
 	s.mu.Lock()
 	for _, u := range s.views {
+		if u.v.Server != "" && !slices.Contains(servers, u.v.Server) {
+			servers = append(servers, u.v.Server) // its row may have left the board
+		}
 		s.dropView(u)
+		dropped = append(dropped, u)
 	}
 	for _, o := range s.others {
 		if !o.owned && o.t.server != "" && !s.isOwnServer(o.t.server) && !slices.Contains(servers, o.t.server) {
@@ -207,6 +231,9 @@ func (s *Supervisor) SweepViews(ctx context.Context) {
 		}
 	}
 	s.mu.Unlock()
+	for _, u := range dropped {
+		u.once.Do(func() { close(u.left) }) // whoever waits only on left is told
+	}
 	for _, srv := range servers {
 		if s.viewRefusal(srv) != "" {
 			continue // never run tmux on a server that is not the owner's
@@ -231,10 +258,18 @@ func (s *Supervisor) dropView(u *viewUse) {
 		delete(s.views, u.key)
 	}
 	s.stopWatch(u)
-	for _, stop := range u.afters {
-		stop()
+	for o := range u.opens {
+		o.after()
 	}
-	u.afters = nil
+	clear(u.opens)
+}
+
+// unwatchedBy counts one open fewer whose context lives, and stops the watcher when none is left.
+// Called with s.mu held.
+func (s *Supervisor) unwatchedBy(u *viewUse) {
+	if u.live--; u.live <= 0 {
+		s.stopWatch(u)
+	}
 }
 
 // stopWatch tells u's watcher to stop. Called with s.mu held.
