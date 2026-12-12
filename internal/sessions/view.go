@@ -105,6 +105,7 @@ type viewUse struct {
 	row      string // the id of the row it was opened on
 	srv      string // the track's server, as inspect takes it
 	pane     string
+	home     string        // the id of the owner's session Claude's pane was in at open ($N)
 	users    int           // OpenView calls not yet closed
 	live     int           // OpenView calls whose context has not ended
 	left     chan struct{} // closed when the view was closed under its users (leave)
@@ -242,7 +243,7 @@ func (s *Supervisor) OpenView(ctx context.Context, id string) (View, <-chan stru
 		s.dropView(u)
 		s.mu.Unlock()
 		u.leave(ClaudeLeft)
-		s.killView(tctx, u.v)
+		s.killView(tctx, u.v, u.home)
 		u = nil
 	}
 	exists, ours, err := s.viewState(tctx, v)
@@ -253,7 +254,7 @@ func (s *Supervisor) OpenView(ctx context.Context, id string) (View, <-chan stru
 		return View{}, nil, refused(whyNotView) // the owner's own session: never touched
 	}
 	if u == nil && exists {
-		s.killView(tctx, v) // one an earlier Console left behind
+		s.killView(tctx, v, "") // one an earlier Console left behind
 	}
 	if u == nil || !exists {
 		// A new view, or one tmux removed when its last client left: (re)make it, locked.
@@ -267,7 +268,7 @@ func (s *Supervisor) OpenView(ctx context.Context, id string) (View, <-chan stru
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if u == nil {
-		u = &viewUse{v: v, key: key, t: t, row: rowID, srv: server, pane: pane, left: make(chan struct{}), opens: map[*viewOpen]bool{}}
+		u = &viewUse{v: v, key: key, t: t, row: rowID, srv: server, pane: pane, home: f.SessID, left: make(chan struct{}), opens: map[*viewOpen]bool{}}
 		s.views[key] = u
 	}
 	u.users++
@@ -320,7 +321,7 @@ func (s *Supervisor) CloseView(ctx context.Context, v View) {
 	}
 	s.mu.Unlock()
 	if last {
-		s.killView(ctx, u.v)
+		s.killView(ctx, u.v, u.home)
 	}
 }
 
@@ -333,6 +334,7 @@ func (s *Supervisor) SweepViews(ctx context.Context) {
 	defer s.viewMu.Unlock()
 	servers := []string{""}
 	var dropped []*viewUse
+	homes := map[string]string{} // a counted view's owner's session, by server and name
 	s.mu.Lock()
 	for _, u := range s.views {
 		if u.v.Server != "" && !slices.Contains(servers, u.v.Server) {
@@ -340,6 +342,7 @@ func (s *Supervisor) SweepViews(ctx context.Context) {
 		}
 		s.dropView(u)
 		dropped = append(dropped, u)
+		homes[u.v.Server+"\x00"+u.v.Name] = u.home
 	}
 	for _, o := range s.others {
 		if !o.owned && o.t.server != "" && !s.isOwnServerLocked(o.t.server) && !slices.Contains(servers, o.t.server) {
@@ -360,6 +363,7 @@ func (s *Supervisor) SweepViews(ctx context.Context) {
 		if err == nil {
 			for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
 				if f := strings.Split(l, "\t"); len(f) == 3 && f[2] != "" && sessionID.MatchString(f[0]) && viewNames.MatchString(f[1]) {
+					s.rescueStrays(sctx, View{Server: srv, Name: f[1]}, homes[srv+"\x00"+f[1]]) // windows made in it since: kept
 					_, _ = s.tmuxOn(sctx, srv, "kill-session", "-t", f[0])
 				}
 			}
@@ -496,15 +500,16 @@ func (s *Supervisor) makeView(ctx context.Context, v View, f paneFacts) error {
 		"set-hook", "-t", target, "client-attached", "set-option -t "+target+" destroy-unattached on", ";",
 		"link-window", "-k", "-s", f.WindowID, "-t", target+"^") // ^: its one window, whatever its index
 	if _, err := s.tmuxOn(ctx, v.Server, args...); err != nil {
-		s.killView(ctx, v)
+		s.killTagged(ctx, v)
 		return err
 	}
 	// The owner's hooks ran as tmux made the session (session-created, after-new-session): the view
-	// must still be there with Claude's window as its only one. Any other window is the view's alone,
-	// so removing the view removes nothing of the owner's.
+	// must still be there with Claude's window as its only one. Any other window is the hook's, made
+	// in the view alone, so it goes with the view (it is not moved to the owner's session, as a
+	// window made in the view later is).
 	out, err := s.tmuxOn(ctx, v.Server, "display-message", "-p", "-t", target, "#{session_name}\t#{session_windows}\t#{window_id}")
 	if got := strings.TrimRight(out, "\r\n"); err != nil || got != v.Name+"\t1\t"+f.WindowID {
-		s.killView(ctx, v)
+		s.killTagged(ctx, v)
 		if err != nil && !strings.Contains(err.Error(), "can't find session") {
 			return err
 		}
@@ -558,9 +563,22 @@ func (s *Supervisor) viewState(ctx context.Context, v View) (exists, ours bool, 
 }
 
 // killView removes the view v, if its server may be run and the session of that name is tagged as a
-// view: the tag is checked and the session killed in one tmux command, so a session of the owner's
-// with the name is never killed. It runs even when ctx has ended, for at most hostTimeout.
-func (s *Supervisor) killView(ctx context.Context, v View) {
+// view, after moving out the windows made in it since (rescueStrays): the tag is checked and the
+// session killed in one tmux command, so a session of the owner's with the name is never killed. It
+// runs even when ctx has ended, for at most hostTimeout.
+func (s *Supervisor) killView(ctx context.Context, v View, home string) {
+	if !viewNames.MatchString(v.Name) || s.viewRefusal(v.Server) != "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostTimeout)
+	defer cancel()
+	s.rescueStrays(ctx, v, home)
+	s.killTagged(ctx, v)
+}
+
+// killTagged is killView without moving any window out first: for a view that makeView could not
+// finish, whose other windows the owner's hooks made in it as it was born.
+func (s *Supervisor) killTagged(ctx context.Context, v View) {
 	if !viewNames.MatchString(v.Name) || s.viewRefusal(v.Server) != "" {
 		return
 	}
@@ -568,6 +586,79 @@ func (s *Supervisor) killView(ctx context.Context, v View) {
 	defer cancel()
 	target := "=" + v.Name
 	_, _ = s.tmuxOn(ctx, v.Server, "if-shell", "-F", "-t", target+":", "#{"+tagView+"}", "kill-session -t "+target)
+}
+
+// rescueStrays moves each window of the view v that no other session holds to the owner's session
+// that holds Claude's window (the view's window another session holds), else to home, the id of the
+// owner's session Claude's pane was in at open, while that session is there (ids are never used
+// again on a server, so it is that session); -d, at its next free index, selecting nothing there.
+// Such a window was made in the view after it was: tmux makes a window that a program in Claude's
+// pane asks for (`tmux new-window`) in the session last used of those holding the pane, which is the
+// view while the Phone types (measured, tmux 3.8), or the owner made or moved one there. Removing the
+// view would destroy it; the Console never does. It reports whether such a window stays in the view:
+// when the owner ended their session, there is nowhere to put it, and it stays (Claude's window too,
+// if it is the view's alone then). Only a tagged view is touched.
+func (s *Supervisor) rescueStrays(ctx context.Context, v View, home string) (left bool) {
+	out, err := s.tmuxOn(ctx, v.Server, "list-windows", "-a", "-F", "#{session_id}\t#{session_name}\t#{"+tagView+"}\t#{window_id}")
+	if err != nil {
+		return false
+	}
+	var mine []string             // the view's windows
+	held := map[string]bool{}     // windows another session holds
+	owners := map[string]string{} // window → an untagged session holding it, by id
+	untagged := map[string]bool{} // the sessions that are not views, by id
+	tagged := false
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		f := strings.Split(strings.TrimRight(l, "\r"), "\t")
+		if len(f) != 4 || !sessionID.MatchString(f[0]) {
+			continue
+		}
+		sid, name, tag, win := f[0], f[1], f[2], f[3]
+		if name == v.Name {
+			mine, tagged = append(mine, win), tagged || tag != ""
+			continue
+		}
+		held[win] = true
+		if tag == "" {
+			untagged[sid] = true
+			if owners[win] == "" {
+				owners[win] = sid
+			}
+		}
+	}
+	if !tagged {
+		return false
+	}
+	dest := ""
+	var strays []string
+	for _, w := range mine {
+		switch {
+		case !held[w]:
+			strays = append(strays, w)
+		case dest == "":
+			dest = owners[w]
+		}
+	}
+	if len(strays) == 0 {
+		return false
+	}
+	if dest == "" && untagged[home] {
+		dest = home
+	}
+	if dest == "" {
+		return true
+	}
+	var args []string
+	for _, w := range strays {
+		if len(args) > 0 {
+			args = append(args, ";")
+		}
+		args = append(args, "move-window", "-d", "-s", "="+v.Name+":"+w, "-t", dest+":")
+	}
+	if _, err := s.tmuxOn(ctx, v.Server, args...); err != nil {
+		return true
+	}
+	return false
 }
 
 // watchView checks u every ViewPoll (viewCheck) until it must close; then it closes u.left and, if u
@@ -605,14 +696,29 @@ func (s *Supervisor) viewCheck(ctx context.Context, u *viewUse) (bool, ViewEnd) 
 	case whyForeignTmux:
 		return false, ClaudeLeft // not ours to run any more; the board says so, and the view is swept later
 	}
-	out, err := s.tmuxOn(ctx, u.v.Server, "display-message", "-p", "-t", "="+u.v.Name+":",
-		"#{session_name}\t#{"+tagView+"}\t#{pane_id}\t#{window_panes}\t#{pane_dead}\t#{pane_current_command}\t#{session_windows}")
-	if f := strings.Split(strings.TrimRight(out, "\r\n"), "\t"); err == nil && len(f) == 7 && f[0] == u.v.Name && f[1] != "" {
-		pane, panes, dead, cmd, windows := f[2], f[3], f[4], f[5], f[6]
+	read := func() ([]string, bool) {
+		out, err := s.tmuxOn(ctx, u.v.Server, "display-message", "-p", "-t", "="+u.v.Name+":",
+			"#{session_name}\t#{"+tagView+"}\t#{pane_id}\t#{window_panes}\t#{pane_dead}\t#{pane_current_command}\t#{session_windows}")
+		f := strings.Split(strings.TrimRight(out, "\r\n"), "\t")
+		return f, err == nil && len(f) == 7 && f[0] == u.v.Name && f[1] != ""
+	}
+	f, ok := read()
+	if ok && f[6] != "1" {
+		// A window was made in the view or moved into it: it goes to the owner's session, and the view
+		// shows Claude's window again. With nowhere to put it, both stay, the view on Claude's window.
+		if s.rescueStrays(ctx, u.v, u.home) {
+			if w, err := s.tmuxOn(ctx, u.srv, "display-message", "-p", "-t", u.pane, "#{window_id}"); err == nil {
+				_, _ = s.tmuxOn(ctx, u.v.Server, "select-window", "-t", "="+u.v.Name+":"+strings.TrimSpace(w))
+			}
+		}
+		f, ok = read()
+	}
+	if ok {
+		pane, panes, dead, cmd := f[2], f[3], f[4], f[5]
 		switch {
-		case pane != u.pane || panes != "1" || windows != "1":
-			// Another pane or window is in the view (the owner split Claude's window, or moved or made
-			// a window in the view): unless Claude has left its own pane, it may open again.
+		case pane != u.pane || panes != "1":
+			// Another pane is what the view shows (the owner split Claude's window or selected another
+			// pane of it): unless Claude has left its own pane, it may open again.
 			if c, ok := s.inspect(ctx, u.srv, u.pane); ok && c.left() {
 				return true, ClaudeLeft
 			}
@@ -622,8 +728,8 @@ func (s *Supervisor) viewCheck(ctx context.Context, u *viewUse) (bool, ViewEnd) 
 		}
 		return false, ClaudeLeft
 	}
-	f, ok := s.inspect(ctx, u.srv, u.pane)
-	return ok && f.left(), ClaudeLeft
+	c, ok := s.inspect(ctx, u.srv, u.pane)
+	return ok && c.left(), ClaudeLeft
 }
 
 // endViews closes, for why, every counted view that match picks: it is no longer counted, its users
@@ -642,7 +748,7 @@ func (s *Supervisor) endViews(ctx context.Context, why ViewEnd, match func(u *vi
 	s.mu.Unlock()
 	for _, u := range ended {
 		u.leave(why)
-		s.killView(ctx, u.v)
+		s.killView(ctx, u.v, u.home)
 	}
 }
 

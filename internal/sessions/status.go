@@ -166,7 +166,7 @@ func (s *Supervisor) applyHook(ev HookEvent, pane, tmux string, w *waiting) *tra
 			at, on = pane, filepath.Clean(server)
 		}
 		if (located || ev.Event == "SessionStart") && (t.pane != at || t.server != on) {
-			t.checked, t.refusal, t.unread = false, "", false
+			t.checked, t.refusal, t.unread, t.viewHeld = false, "", false, time.Time{}
 			t.pane, t.server = at, on
 			moved = true // what the row says about opening no longer holds: the page is told
 		}

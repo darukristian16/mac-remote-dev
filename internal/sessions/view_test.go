@@ -1458,6 +1458,28 @@ func TestAViewTheOwnersHooksChangeIsRefusedForAWhile(t *testing.T) {
 	}
 }
 
+// The hold is about the pane it came from: a session now in another pane opens at once.
+func TestAViewHoldEndsWhenTheSessionMovesToAnotherPane(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	run("set-hook", "-g", "session-created", "new-window -d sleep 600")
+	s, _ := viewSupervisor(t)
+	hookFrom(t, s, sock, pane)
+	ctx := context.Background()
+	if _, _, err := s.OpenView(ctx, fixtureID); err == nil || err.Error() != whyViewMade {
+		t.Fatalf("err = %v", err)
+	}
+	run("set-hook", "-gu", "session-created")
+	moved := run("new-window", "-d", "-t", "=odoo-dev:", "-n", "moved", "-P", "-F", "#{pane_id}", "sleep 600")
+	settle(run, moved, "sleep 600")
+	hookFrom(t, s, sock, moved)
+	v, _, err := s.OpenView(ctx, fixtureID)
+	if err != nil {
+		t.Fatalf("in the new pane: %v", err)
+	}
+	s.CloseView(ctx, v)
+}
+
 // destroy-unattached on in the owner's config would remove the view the moment it is made: the view
 // turns it off for itself until a client attaches, and goes with its last client.
 func TestAGlobalDestroyUnattachedLeavesTheViewUntilItsClientLeaves(t *testing.T) {
@@ -1486,45 +1508,151 @@ func TestAGlobalDestroyUnattachedLeavesTheViewUntilItsClientLeaves(t *testing.T)
 	}
 }
 
-// A window the owner makes in the view or moves into it is the view's: the Phone would show it, so the
-// view closes, for the page to try again on a new one; the window goes with the old view. If Claude's
-// own window has closed meanwhile, Claude has left.
-func TestAViewWithAnotherWindowCloses(t *testing.T) {
-	t.Run("a window made in the view", func(t *testing.T) {
-		s, run, _, v, left := openOn(t, "sleep 600")
-		run("new-window", "-d", "-t", "="+v.Name+":", "sleep", "600")
-		closesSoon(t, s, run, v, left)
-		if got := v.Ended(); got != NotClaudeOnly {
-			t.Fatalf("ended %v, want NotClaudeOnly", got)
+// strayMaker is a Claude stand-in that, once trigger exists, runs `tmux args…` from its own pane, as
+// Claude starting a dev server in a window of its own would. It is not a shell, so Claude is there.
+func strayMaker(trigger string, args ...string) string {
+	return `perl -e 'select(undef, undef, undef, 0.05) until -e $ARGV[0]; system("tmux", @ARGV[1..$#ARGV]); sleep 600' ` +
+		trigger + " " + strings.Join(args, " ")
+}
+
+// windowOf is the session holding the window named name, and whether its process runs.
+func windowOf(run func(args ...string) string, name string) (session string, alive bool) {
+	for _, l := range strings.Split(run("list-windows", "-a", "-F", "#{window_name}\t#{session_name}\t#{pane_dead}\t#{pane_current_command}"), "\n") {
+		if f := strings.Split(l, "\t"); len(f) == 4 && f[0] == name {
+			return f[1], f[2] == "0" && f[3] == "sleep"
 		}
-		nv, _, err := s.OpenView(context.Background(), fixtureID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := run("display-message", "-p", "-t", "="+nv.Name+":", "#{session_windows}"); got != "1" {
-			t.Fatalf("the new view has %s windows", got)
-		}
-		s.CloseView(context.Background(), nv)
-	})
-	t.Run("Claude's window closed, another left in the view", func(t *testing.T) {
+	}
+	return "", false
+}
+
+// A window a program in Claude's pane makes (`tmux new-window`, no -t) lands in the view while the
+// Phone is tmux's latest client there. The Console never destroys it: the check moves it to the
+// owner's session holding Claude's window, and the view stays on Claude. With no such session (the
+// owner ended theirs), it stays in the view, and so does the view, on Claude.
+func TestAWindowMadeInAViewIsKept(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		detached   bool
+		ownerGone  bool
+		wantOnView string
+	}{
+		{"new-window -d", true, false, "odoo-dev"},
+		{"new-window", false, false, "odoo-dev"},
+		{"new-window, the owner's session gone", false, true, viewName},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			trigger := filepath.Join(t.TempDir(), "go")
+			args := []string{"new-window", "-n", "stray", "sleep", "600"}
+			if c.detached {
+				args = append([]string{"new-window", "-d"}, args[1:]...)
+			}
+			sock, run := newServer(t)
+			pane := ownerSession(run, strayMaker(trigger, args...))
+			s, _ := viewSupervisor(t)
+			quietWatcher(s)
+			hookFrom(t, s, sock, pane)
+			ctx := context.Background()
+			v, left, err := s.OpenView(ctx, fixtureID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			phone := attach(t, sock, v.Name)
+			eventually(t, 3*time.Second, "view attached", func() bool { return attached(run, v.Name) })
+			phone.press(t, " ") // the Phone is the latest client
+			if c.ownerGone {
+				run("kill-session", "-t", "=odoo-dev")
+			}
+			if err := os.WriteFile(trigger, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, 3*time.Second, "the window made", func() bool { at, _ := windowOf(run, "stray"); return at != "" })
+			if at, _ := windowOf(run, "stray"); at != v.Name {
+				t.Skipf("tmux made the window in %s: the test does not see the case it is for", at)
+			}
+			s.mu.Lock()
+			u := s.views[viewKey(v)]
+			s.mu.Unlock()
+			if end, why := s.viewCheck(ctx, u); end {
+				t.Fatalf("the view closed: %v", why)
+			}
+			if at, alive := windowOf(run, "stray"); at != c.wantOnView || !alive {
+				t.Fatalf("the window is in %q (running: %v), want %s", at, alive, c.wantOnView)
+			}
+			if got, want := run("display-message", "-p", "-t", "="+v.Name+":", "#{pane_id}"), pane; got != want {
+				t.Fatalf("the view shows %s, Claude is %s", got, want)
+			}
+			if isClosed(left) {
+				t.Fatal("left closed")
+			}
+			if got := run("display-message", "-p", "-t", pane, "#{pane_dead} #{pane_current_command}"); got != "0 perl" {
+				t.Fatalf("Claude's pane: %q", got)
+			}
+		})
+	}
+}
+
+// A window in the view is kept whichever way the Console removes the view: the last close, Console
+// off, Claude's exit, and a check after Claude's window closed (it then goes to the owner's session
+// Claude's pane was in at open).
+func TestRemovingAViewKeepsAWindowMadeInIt(t *testing.T) {
+	for name, remove := range map[string]func(t *testing.T, s *Supervisor, sock, pane string, v View){
+		"close": func(t *testing.T, s *Supervisor, sock, pane string, v View) { s.CloseView(context.Background(), v) },
+		"Console off": func(t *testing.T, s *Supervisor, sock, pane string, v View) {
+			if err := s.Shutdown(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"Claude's exit": func(t *testing.T, s *Supervisor, sock, pane string, v View) {
+			endFrom(t, s, sock, pane, fixtureID, "prompt_input_exit")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sock, run := newServer(t)
+			pane := ownerSession(run, "sleep 600")
+			s, _ := viewSupervisor(t)
+			quietWatcher(s)
+			hookFrom(t, s, sock, pane)
+			v, _, err := s.OpenView(context.Background(), fixtureID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run("new-window", "-d", "-t", "="+v.Name+":", "-n", "stray", "sleep", "600")
+			remove(t, s, sock, pane, v)
+			if hasSession(run, v.Name) {
+				t.Fatal("the view is still there")
+			}
+			if at, alive := windowOf(run, "stray"); at != "odoo-dev" || !alive {
+				t.Fatalf("the window is in %q (running: %v)", at, alive)
+			}
+			if got := run("list-panes", "-t", "=odoo-dev:claude", "-F", "#{pane_id}"); got != pane {
+				t.Fatalf("Claude's pane: %q", got)
+			}
+		})
+	}
+	t.Run("Claude's window closed", func(t *testing.T) {
 		sock, run := newServer(t)
 		pane := ownerSession(run, "sleep 600")
 		s, _ := viewSupervisor(t)
 		quietWatcher(s)
 		hookFrom(t, s, sock, pane)
-		v, _, err := s.OpenView(context.Background(), fixtureID)
+		ctx := context.Background()
+		v, _, err := s.OpenView(ctx, fixtureID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		run("move-window", "-s", "=odoo-dev:shell", "-t", "="+v.Name+":")
+		run("new-window", "-d", "-t", "=odoo-dev:", "-n", "third", "sleep", "600") // the owner's session outlives Claude's window
+		run("move-window", "-s", "=odoo-dev:shell", "-t", "="+v.Name+":")          // the owner's, now the view's alone
 		run("kill-window", "-t", "=odoo-dev:claude")
 		s.mu.Lock()
 		u := s.views[viewKey(v)]
 		s.mu.Unlock()
-		if end, why := s.viewCheck(context.Background(), u); !end || why != ClaudeLeft {
+		if end, why := s.viewCheck(ctx, u); !end || why != ClaudeLeft {
 			t.Fatalf("viewCheck: %v %v, want true ClaudeLeft", end, why)
 		}
-		s.CloseView(context.Background(), v)
+		s.CloseView(ctx, v)
+		if at, _ := windowOf(run, "shell"); at != "odoo-dev" {
+			t.Fatalf("the owner's window is in %q", at)
+		}
 	})
 }
 

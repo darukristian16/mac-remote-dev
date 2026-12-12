@@ -73,6 +73,7 @@ type paneFacts struct {
 	Panes    int
 	Active   bool
 	Session  string
+	SessID   string // Session's id ($N): never used again on its server
 	WindowID string
 	Dead     bool // its process exited and the pane stays (remain-on-exit); Command is still that process's
 	View     bool // Session is a Console view (tagged), the only session the pane is in
@@ -104,7 +105,7 @@ func (s *Supervisor) isOwnServerLocked(server string) bool {
 // inspect reads pane on server. ok is false when tmux cannot be read: keep what we know.
 func (s *Supervisor) inspect(ctx context.Context, server, pane string) (paneFacts, bool) {
 	out, err := s.tmuxOn(ctx, server, "display-message", "-p", "-t", pane,
-		"#{pane_id}\t#{pane_current_command}\t#{window_panes}\t#{pane_active}\t#{session_name}\t#{window_id}\t#{pane_dead}\t#{"+tagView+"}")
+		"#{pane_id}\t#{pane_current_command}\t#{window_panes}\t#{pane_active}\t#{session_name}\t#{window_id}\t#{pane_dead}\t#{"+tagView+"}\t#{session_id}")
 	if err != nil {
 		msg := err.Error()
 		if strings.Contains(msg, "can't find pane") || strings.Contains(msg, "no server running") {
@@ -113,7 +114,7 @@ func (s *Supervisor) inspect(ctx context.Context, server, pane string) (paneFact
 		return paneFacts{}, false
 	}
 	f := strings.Split(strings.TrimRight(out, "\r\n"), "\t")
-	if len(f) != 8 {
+	if len(f) != 9 {
 		return paneFacts{}, false
 	}
 	if f[0] != pane {
@@ -121,16 +122,16 @@ func (s *Supervisor) inspect(ctx context.Context, server, pane string) (paneFact
 	}
 	n, _ := strconv.Atoi(f[2])
 	facts := paneFacts{Exists: true, Command: f[1], Panes: n, Active: f[3] == "1", Session: f[4], WindowID: f[5],
-		Dead: f[6] == "1", View: f[7] != ""}
+		Dead: f[6] == "1", View: f[7] != "", SessID: f[8]}
 	if facts.View {
 		// A view's window is linked to the owner's session too, and tmux may name either: it is a
 		// view's pane only if no other session has it (the owner killed their session while the view
 		// was open). A view is known by its tag, not its name: the owner may name a session cv-… too.
-		if out, err := s.tmuxOn(ctx, server, "list-panes", "-a", "-F", "#{pane_id}\t#{session_name}\t#{"+tagView+"}"); err == nil {
+		if out, err := s.tmuxOn(ctx, server, "list-panes", "-a", "-F", "#{pane_id}\t#{session_name}\t#{"+tagView+"}\t#{session_id}"); err == nil {
 			for _, l := range strings.Split(out, "\n") {
 				g := strings.Split(strings.TrimRight(l, "\r"), "\t")
-				if len(g) == 3 && g[0] == pane && g[2] == "" {
-					facts.Session, facts.View = g[1], false
+				if len(g) == 4 && g[0] == pane && g[2] == "" {
+					facts.Session, facts.SessID, facts.View = g[1], g[3], false
 					break
 				}
 			}
