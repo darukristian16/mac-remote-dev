@@ -129,13 +129,15 @@ type Supervisor struct {
 	sessions map[string]*Session // by id
 	starting map[string]bool     // ids whose Start has not returned: Start alone judges them
 	changed  bool
-	panes    map[string]string // a running session's tmux pane id, by session id
-	tracks   map[string]*track // what the hooks said about a running session, by session id
-	others   map[string]*other // sessions the Console did not start, and ended ones, by id
-	socket   string            // the tmux server's socket path, as tmux reports it
-	saveMu   sync.Mutex        // one board file write at a time
-	off      bool              // Shutdown has begun: no new sessions
-	url      string            // the Console's address on the tailnet (SetURL)
+	panes    map[string]string   // a running session's tmux pane id, by session id
+	tracks   map[string]*track   // what the hooks said about a running session, by session id
+	others   map[string]*other   // sessions the Console did not start, and ended ones, by id
+	socket   string              // the tmux server's socket path, as tmux reports it
+	saveMu   sync.Mutex          // one board file write at a time
+	off      bool                // Shutdown has begun: no new sessions
+	url      string              // the Console's address on the tailnet (SetURL)
+	views    map[string]*viewUse // views open on sessions the Console did not start, by viewKey
+	viewMu   sync.Mutex          // one view made or removed at a time
 }
 
 // New returns a Supervisor. Call Run to watch the sessions.
@@ -177,7 +179,8 @@ func New(o Options) *Supervisor {
 		o.Home, _ = os.UserHomeDir() // without one, folders are shown in full
 	}
 	s := &Supervisor{o: o, sessions: map[string]*Session{}, starting: map[string]bool{},
-		panes: map[string]string{}, tracks: map[string]*track{}, others: map[string]*other{}}
+		panes: map[string]string{}, tracks: map[string]*track{}, others: map[string]*other{},
+		views: map[string]*viewUse{}}
 	s.load()
 	return s
 }
@@ -215,8 +218,9 @@ func (s *Supervisor) Get(id string) (Session, bool) {
 }
 
 // Run reads the tmux sessions until ctx ends: it adopts the ones an earlier Console started and drops
-// the ones that ended.
+// the ones that ended. Views an earlier Console left are removed first.
 func (s *Supervisor) Run(ctx context.Context) {
+	s.SweepViews(ctx)
 	t := time.NewTicker(s.o.Poll)
 	defer t.Stop()
 	for n := 0; ; n++ {

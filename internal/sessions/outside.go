@@ -90,7 +90,20 @@ func (s *Supervisor) inspect(ctx context.Context, server, pane string) (paneFact
 		return paneFacts{}, true // tmux answered for another pane: this one does not exist
 	}
 	n, _ := strconv.Atoi(f[2])
-	return paneFacts{Exists: true, Command: f[1], Panes: n, Active: f[3] == "1", Session: f[4], WindowID: f[5]}, true
+	facts := paneFacts{Exists: true, Command: f[1], Panes: n, Active: f[3] == "1", Session: f[4], WindowID: f[5]}
+	if strings.HasPrefix(facts.Session, consoleViewName) {
+		// A pane in a view is also in the session the view is grouped with, and tmux may name either:
+		// it is a view's pane only if no other session has it.
+		if out, err := s.tmuxOn(ctx, server, "list-panes", "-a", "-F", "#{pane_id}\t#{session_name}"); err == nil {
+			for _, l := range strings.Split(out, "\n") {
+				if id, name, _ := strings.Cut(strings.TrimRight(l, "\r"), "\t"); id == pane && !strings.HasPrefix(name, consoleViewName) {
+					facts.Session = name
+					break
+				}
+			}
+		}
+	}
+	return facts, true
 }
 
 // atShell reports whether cmd is a shell, which is what a pane shows once Claude has left. A pane
@@ -105,8 +118,8 @@ func atShell(cmd string) bool {
 
 // refusal is "" when the pane may be opened, else why not.
 func (s *Supervisor) refusal(server string, f paneFacts) string {
-	if !s.isOwnServer(server) && checkSocket(server, os.Getuid()) != nil {
-		return whyForeignTmux
+	if why := s.serverRefusal(server); why != "" {
+		return why
 	}
 	switch {
 	case !f.Exists || atShell(f.Command):

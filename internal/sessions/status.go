@@ -60,6 +60,7 @@ type track struct {
 	hookID     string          // Claude's current session id (differs from a Console id after /clear)
 	refusal    string          // why an outside session cannot open, once checked; empty if it can
 	checked    bool            // whether refusal has been worked out for the current pane
+	unread     bool            // tmux could not be read for the current pane: try again only in the full check
 }
 
 // other is a session the Console did not start, known from its hooks.
@@ -151,7 +152,7 @@ func (s *Supervisor) applyHook(ev HookEvent, pane, tmux string, w *waiting) *tra
 	} else if pane != "" && filepath.IsAbs(server) && !strings.ContainsRune(server, 0) {
 		// An outside session: remember where it runs, on whichever tmux server.
 		if t.pane != pane || t.server != filepath.Clean(server) {
-			t.checked, t.refusal = false, ""
+			t.checked, t.refusal, t.unread = false, "", false
 		}
 		t.pane, t.server = pane, filepath.Clean(server)
 	}
@@ -368,7 +369,7 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 	for _, o := range s.others {
 		if o.t.status != Ended {
 			jobs = append(jobs, job{t: o.t, path: o.t.transcript, pane: o.t.pane, serv: o.t.server,
-				probe: o.t.pane != "" && (!o.t.checked || panesToo)})
+				probe: o.t.pane != "" && (panesToo || !o.t.checked && !o.t.unread)})
 		}
 	}
 	s.mu.Unlock()
@@ -397,8 +398,11 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 		if readTail {
 			t.seenMod = mod
 		}
-		if probed && t.pane == j.pane && t.server == j.serv {
-			t.refusal, t.checked = why, true
+		if j.probe && t.pane == j.pane && t.server == j.serv {
+			if probed {
+				t.refusal, t.checked = why, true
+			}
+			t.unread = !probed
 		}
 		last := t.lastEvent
 		if mod.After(last) {
@@ -435,7 +439,10 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 // probePane looks at an outside session's pane: whether Claude left it, and why it cannot open if so.
 // probed is false when nothing could be learned; what we know stays.
 func (s *Supervisor) probePane(ctx context.Context, server, pane string) (gone bool, why string, probed bool) {
-	if !s.isOwnServer(server) && checkSocket(server, os.Getuid()) != nil {
+	switch s.serverRefusal(server) {
+	case whyLeft:
+		return true, whyLeft, true // its socket is gone: the server stopped, the pane with it
+	case whyForeignTmux:
 		return false, whyForeignTmux, true // not the owner's tmux: do not run it at all
 	}
 	f, ok := s.inspect(ctx, server, pane)

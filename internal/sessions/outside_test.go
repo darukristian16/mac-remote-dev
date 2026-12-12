@@ -124,6 +124,10 @@ func TestInspectNamesAPaneThatIsGone(t *testing.T) {
 
 func TestRefusalTexts(t *testing.T) {
 	sock, _ := newServer(t)
+	notSocket := filepath.Join(filepath.Dir(sock), "file")
+	if err := os.WriteFile(notSocket, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	s, _ := newTestSupervisor(t)
 	live := paneFacts{Exists: true, Command: "2.1.346", Panes: 1, Active: true, Session: "work"}
 	with := func(f func(*paneFacts)) paneFacts { g := live; f(&g); return g }
@@ -133,7 +137,8 @@ func TestRefusalTexts(t *testing.T) {
 		want         string
 	}{
 		{"fine", sock, live, ""},
-		{"foreign server", "/tmp/nowhere/sock", live, "This tmux server is not the owner's"},
+		{"foreign server", notSocket, live, "This tmux server is not the owner's"},
+		{"server gone", filepath.Join(filepath.Dir(sock), "gone"), live, "Claude is no longer in this pane"},
 		{"gone", sock, with(func(f *paneFacts) { f.Exists = false }), "Claude is no longer in this pane"},
 		{"shell", sock, with(func(f *paneFacts) { f.Command = "zsh" }), "Claude is no longer in this pane"},
 		{"console session", sock, with(func(f *paneFacts) { f.Session = "cs-1234abcd" }), "This is a Console session: open it from its own row"},
@@ -191,7 +196,11 @@ func TestBoardShowsTheReasonWhenRefused(t *testing.T) {
 
 func TestBoardRefusesAnotherUsersTmuxWithoutRunningIt(t *testing.T) {
 	s, _ := newTestSupervisor(t)
-	if err := s.Hook("%7", "/tmp/nowhere/sock,1,0", fixture(t, "02-prompt.json", "/h")); err != nil {
+	notSocket := filepath.Join(t.TempDir(), "sock") // a file: what a socket of another user also fails
+	if err := os.WriteFile(notSocket, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Hook("%7", notSocket+",1,0", fixture(t, "02-prompt.json", "/h")); err != nil {
 		t.Fatal(err)
 	}
 	s.check(context.Background(), true)

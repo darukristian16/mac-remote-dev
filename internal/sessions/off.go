@@ -25,6 +25,7 @@ func (s *Supervisor) Owns(ctx context.Context, pane string) bool {
 }
 
 // Shutdown ends every session the Console started, all at once, and refuses new ones from then on.
+// It removes the views and never ends a session started elsewhere.
 // If tmux cannot be read or a session does not end, it says so and new sessions are allowed again:
 // the Console is then still on.
 func (s *Supervisor) Shutdown(ctx context.Context) (err error) {
@@ -56,6 +57,8 @@ func (s *Supervisor) Shutdown(ctx context.Context) (err error) {
 		return errors.New("tmux could not be read, so the Claude sessions were not ended")
 	}
 	s.Sync(ctx)
+	// Views go; the sessions they show, started elsewhere, are not the Console's to end.
+	s.SweepViews(ctx)
 	var (
 		wg   sync.WaitGroup
 		mu   sync.Mutex

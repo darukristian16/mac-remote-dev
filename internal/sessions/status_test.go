@@ -354,7 +354,11 @@ func checkWithFakeTmux(t *testing.T, socket, tmux string) (Status, bool) {
 func TestCheckDoesNotProbeAPaneOnAnotherServer(t *testing.T) {
 	for name, socket := range map[string]string{"console socket known": ourSocket, "console socket unknown": ""} {
 		t.Run(name, func(t *testing.T) {
-			st, probed := checkWithFakeTmux(t, socket, "/tmp/other/sock,1,0")
+			other := filepath.Join(t.TempDir(), "sock") // there, but not a socket of the owner's
+			if err := os.WriteFile(other, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			st, probed := checkWithFakeTmux(t, socket, other+",1,0")
 			if probed || st == Ended {
 				t.Fatalf("probed=%v status=%s", probed, st)
 			}
