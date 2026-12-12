@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -588,6 +590,12 @@ func (s *srv) sessionTerminal(w http.ResponseWriter, r *http.Request) {
 	if !s.sessionsReady(w) {
 		return
 	}
+	// Before anything with an effect: the caller is known by its device, not by a cookie, so another
+	// site open in the Phone's browser is the Phone here. Accept checks the Origin again.
+	if !sameOrigin(r) {
+		writeErr(w, http.StatusForbidden, "A terminal opens only from the Console's own page.")
+		return
+	}
 	id := r.PathValue("id")
 	tmux := s.cfg.Programs[hostprog.Tmux]
 	if x, ok := s.cfg.Sessions.Get(id); ok {
@@ -596,7 +604,12 @@ func (s *srv) sessionTerminal(w http.ResponseWriter, r *http.Request) {
 	}
 	// Not one the Console runs: a session started in tmux elsewhere opens through a view. The view's
 	// watcher lives as long as the request's context, which a hijacked connection keeps until the
-	// handler returns.
+	// handler returns. Only a WebSocket handshake opens one: a page's plain GET carries no Origin,
+	// but it cannot set these headers.
+	if r.Method != http.MethodGet || !hasToken(r.Header, "Connection", "upgrade") || !hasToken(r.Header, "Upgrade", "websocket") {
+		writeErr(w, http.StatusUpgradeRequired, "A terminal opens only over a WebSocket.")
+		return
+	}
 	v, left, err := s.cfg.Sessions.OpenView(r.Context(), id)
 	switch {
 	case errors.Is(err, sessions.ErrEnded):
@@ -605,11 +618,9 @@ func (s *srv) sessionTerminal(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, sessions.ErrRefused):
 		writeErr(w, http.StatusConflict, err.Error())
 		return
-	case errors.Is(err, sessions.ErrOff):
-		writeErr(w, http.StatusUnprocessableEntity, err.Error())
-		return
 	case err != nil:
-		writeErr(w, http.StatusInternalServerError, "The Claude session could not be opened. "+err.Error())
+		log.Printf("server: open a view: %v", err) // tmux's own words and socket paths stay on the Host
+		writeErr(w, http.StatusInternalServerError, "The Claude session could not be opened.")
 		return
 	}
 	defer func() { // the one close for this open, whatever happens to the connection
@@ -618,4 +629,27 @@ func (s *srv) sessionTerminal(w http.ResponseWriter, r *http.Request) {
 		s.cfg.Sessions.CloseView(ctx, v)
 	}()
 	terminal.Attach(w, r, tmux, v.Server, v.Name, left)
+}
+
+// sameOrigin is the rule coder/websocket's Accept applies by default: no Origin, or one whose host is
+// the request's Host.
+func sameOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	return err == nil && strings.EqualFold(r.Host, u.Host)
+}
+
+// hasToken reports whether the header name lists token.
+func hasToken(h http.Header, name, token string) bool {
+	for _, v := range h.Values(name) {
+		for _, t := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(t), token) {
+				return true
+			}
+		}
+	}
+	return false
 }

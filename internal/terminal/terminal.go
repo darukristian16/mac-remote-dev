@@ -25,6 +25,9 @@ const Ended websocket.StatusCode = 4000
 // SizeWait is how long attach waits for the page's size before starting at 80x24.
 const SizeWait = 2 * time.Second
 
+// startPTY starts attach; a variable so a test can tell that none was started.
+var startPTY = pty.StartWithSize
+
 type message struct {
 	typ websocket.MessageType
 	b   []byte
@@ -90,15 +93,13 @@ func Attach(w http.ResponseWriter, r *http.Request, tmuxPath, server, target str
 			first = &m
 		}
 	case <-time.After(SizeWait):
-	case <-gone:
-		_ = c.Close(Ended, "session ended")
-		return
+	case <-gone: // stop waiting for the size
 	case <-ctx.Done():
 		return
 	}
 	select {
 	case <-gone:
-		_ = c.Close(Ended, "session ended") // Claude left while the page was sizing: attach to nothing
+		_ = c.Close(Ended, "session ended") // Claude left before attach: attach to nothing
 		return
 	default:
 	}
@@ -109,7 +110,7 @@ func Attach(w http.ResponseWriter, r *http.Request, tmuxPath, server, target str
 	}
 	cmd := exec.Command(tmuxPath, append(args, "attach-session", "-t", "="+target)...)
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-	f, err := pty.StartWithSize(cmd, start)
+	f, err := startPTY(cmd, start)
 	if err != nil {
 		_ = c.Close(websocket.StatusInternalError, "could not attach")
 		return
