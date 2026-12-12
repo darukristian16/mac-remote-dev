@@ -400,7 +400,9 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 		}
 		if j.probe && t.pane == j.pane && t.server == j.serv {
 			if probed {
-				t.refusal, t.checked = why, true
+				if t.opening(why) {
+					changed = true // the row shows it, so the board is read again
+				}
 			}
 			t.unread = !probed
 		}
@@ -434,6 +436,14 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 		s.mu.Unlock()
 		s.notify()
 	}
+}
+
+// opening records what tmux said about opening t's pane, and reports whether that is news. Called
+// with s.mu held.
+func (t *track) opening(why string) (news bool) {
+	news = !t.checked || t.refusal != why
+	t.refusal, t.checked = why, true
+	return news
 }
 
 // probePane looks at an outside session's pane: whether Claude left it, and why it cannot open if so.

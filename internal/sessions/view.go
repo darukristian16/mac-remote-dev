@@ -102,10 +102,11 @@ func (s *Supervisor) OpenView(ctx context.Context, id string) (View, <-chan stru
 	}
 	why := s.refusal(server, f)
 	s.mu.Lock()
-	if t.pane == pane && t.server == server {
-		t.refusal, t.checked = why, true
-	}
+	news := t.pane == pane && t.server == server && t.opening(why)
 	s.mu.Unlock()
+	if news {
+		s.notify()
+	}
 	if why != "" {
 		return View{}, nil, refused(why)
 	}

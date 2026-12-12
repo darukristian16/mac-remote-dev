@@ -1,6 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { startConsole, cleanup, type RunningConsole } from './console';
 
@@ -31,8 +32,18 @@ test.afterEach(async () => {
   // A hook still waiting for an answer is this test's own to stop.
   for (const p of waiting.splice(0)) if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL');
   try { execFileSync(join(c.fakes, 'tmux'), ['kill-server'], { stdio: 'ignore' }); } catch { /* none left */ }
+  for (const o of owners.splice(0)) {
+    try { execFileSync(TMUX!, ['-S', o.sock, 'kill-server'], { stdio: 'ignore' }); } catch { /* none left */ }
+    rmSync(o.dir, { recursive: true, force: true });
+  }
   await c.stop(); cleanup(c);
+  // tmux can leave a killed server's socket file behind, where -L puts it. After the Console has
+  // stopped, so nothing runs tmux there again.
+  rmSync(join(realpathSync(process.env.TMUX_TMPDIR || '/tmp'), `tmux-${process.getuid!()}`, sock), { force: true });
 });
+
+/** The owner's own tmux servers the current test started, each on a socket in a folder of its own. */
+const owners: { dir: string; sock: string }[] = [];
 
 /** The `console hook --wait` processes the current test started. */
 const waiting: ChildProcess[] = [];
@@ -550,12 +561,24 @@ function event(id: string, file: string, project = 'app') {
     .replaceAll('5b0c2a8e-1f3d-4c6e-9a7b-2d4e6f8a0b1c', id);
 }
 
-/** The environment of a hook that reports to this test's Console, never the owner's. */
-const hookEnv = () => ({ ...process.env, CONSOLE_HOOK_SOCKET: join(dirname(c.config), 'console.sock') });
+/** The environment without the tmux this test run may itself be in. */
+const noTmux = () => {
+  const { TMUX: _, TMUX_PANE: __, ...env } = process.env;
+  return env;
+};
 
-/** Runs `console hook` as Claude Code would, with a recorded event. */
-function hook(id: string, file: string, project = 'app') {
-  const out = execFileSync(BIN, ['hook'], { input: event(id, file, project), env: hookEnv() });
+/** Where in tmux a hook runs: the server's socket and the pane. */
+interface Pane { sock: string; pane: string }
+
+/** The environment of a hook that reports to this test's Console, never the owner's. */
+const hookEnv = (at?: Pane) => ({
+  ...noTmux(), CONSOLE_HOOK_SOCKET: join(dirname(c.config), 'console.sock'),
+  ...(at && { TMUX: `${at.sock},1,0`, TMUX_PANE: at.pane }),
+});
+
+/** Runs `console hook` as Claude Code would, with a recorded event, in the tmux pane at if given. */
+function hook(id: string, file: string, project = 'app', at?: Pane) {
+  const out = execFileSync(BIN, ['hook'], { input: event(id, file, project), env: hookEnv(at) });
   expect(out.toString()).toBe('');
 }
 
@@ -729,7 +752,7 @@ test('a command too long to show has no buttons', async ({ page }) => {
   // Not held: the hook ends at once, with no decision.
   expect(await asked.out).toBe('');
   const row = section(page, 'Needs you').locator('.row');
-  await expect(row).toContainText(IN_TERMINAL);
+  await expect(row).toContainText('Started outside tmux');
   await expect(row.getByRole('button')).toHaveCount(0);
   await expect(row.locator('pre')).toHaveCount(0);
 });
@@ -1091,4 +1114,153 @@ test('an Ended session on the board has Resume; one that cannot resume says why'
   past(app, id, 'hello', new Date());
   await ended.getByRole('button', { name: /^Resume app/ }).click();
   await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+});
+
+// ---- sessions started in the owner's own tmux (issue 24) ------------------------------------------
+
+test.describe('outside sessions', () => {
+  const OUTSIDE = '55555555-5555-4555-8555-555555555555';
+
+  /**
+   * The owner's tmux, on a server apart from the Console's: session odoo-dev with a shell window
+   * (current) and Claude's window. The stand-in there answers in capitals, which the terminal's echo of
+   * the typing never does; ^C returns its pane to the shell.
+   */
+  async function ownerTmux() {
+    const dir = mkdtempSync(join(tmpdir(), 'cvo'));
+    const sock = join(dir, 's');
+    owners.push({ dir, sock });
+    const run = (...args: string[]) => execFileSync(TMUX!, ['-S', sock, '-f', '/dev/null', ...args], { env: noTmux() }).toString().trim();
+    run('new-session', '-d', '-s', 'odoo-dev', '-n', 'shell', 'sh');
+    const pane = run('new-window', '-d', '-t', 'odoo-dev:', '-n', 'claude', '-P', '-F', '#{pane_id}', 'sh');
+    run('send-keys', '-t', pane, "echo 'Claude stand-in ready'; tr a-z A-Z", 'Enter');
+    await expect.poll(() => run('display-message', '-p', '-t', pane, '#{pane_current_command}')).toBe('tr');
+    return { run, at: { sock, pane } };
+  }
+
+  /** What opening and closing must leave as it was: sessions, windows and panes, and which are current. */
+  const layout = (run: (...args: string[]) => string) => [
+    run('list-sessions', '-F', '#{session_name}'),
+    run('list-windows', '-a', '-F', '#{session_name} #{window_id} #{window_name} #{window_active}'),
+    run('list-panes', '-a', '-F', '#{session_name} #{window_id} #{pane_id} #{pane_active} #{pane_current_command}'),
+  ];
+
+  /** The Sessions board with one outside session, working, in the owner's tmux. */
+  async function outsideRow(page: Page) {
+    const owner = await ownerTmux();
+    await page.goto(c.url);
+    await tab(page, 'Sessions').click();
+    hook(OUTSIDE, '02-prompt.json', 'app', owner.at);
+    const row = page.locator('main .row');
+    await expect(row.getByRole('button', { name: /^app/ })).toBeVisible();
+    return { ...owner, row };
+  }
+
+  /** Opens it from its row; the Terminal screen shows the pane. */
+  async function openOutside(page: Page) {
+    const o = await outsideRow(page);
+    await o.row.getByRole('button', { name: /^app/ }).click();
+    await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+    return o;
+  }
+
+  async function send(page: Page, text: string) {
+    await page.getByRole('textbox', { name: 'Message Claude' }).fill(text);
+    await page.getByRole('button', { name: 'Send' }).click();
+    await expect(page.locator('.term')).toContainText(text.toUpperCase());
+  }
+
+  const ended = (page: Page) => page.getByRole('heading', { name: 'This session has ended' });
+  const interrupt = (page: Page) => page.getByRole('group', { name: 'Terminal keys' }).getByRole('button', { name: 'Control C' }).click();
+
+  test('Open on an outside row shows Claude\'s screen and the owner\'s tmux is unchanged', async ({ page }) => {
+    const { run, at, row } = await outsideRow(page);
+    // It can be answered from here, so it no longer sends the owner to the Host.
+    hook(OUTSIDE, '04-permission.json', 'app', at);
+    await expect(row).toContainText('Needs you');
+    await expect(row).not.toContainText(IN_TERMINAL);
+    const before = layout(run);
+    await row.getByRole('button', { name: /^app/ }).click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('app');
+    await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+    await send(page, 'hello');
+    expect(run('list-sessions', '-F', '#{session_name}')).toContain('cv-55555555');
+
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect.poll(() => layout(run)).toEqual(before);
+  });
+
+  test('A session started outside tmux says so and has no Open', async ({ page }) => {
+    await page.goto(c.url);
+    await tab(page, 'Sessions').click();
+    hook(OUTSIDE, '02-prompt.json');
+    const row = page.locator('main .row');
+    await expect(row).toContainText('Started outside tmux');
+    hook(OUTSIDE, '04-permission.json');
+    await expect(row).toContainText('Needs you');
+    await expect(row).toContainText('Started outside tmux');
+    await expect(row).not.toContainText(IN_TERMINAL);
+    await expect(row.getByRole('button')).toHaveCount(0);
+  });
+
+  test('A refused outside session shows why and has no Open', async ({ page }) => {
+    const { run, at } = await ownerTmux();
+    run('split-window', '-t', at.pane, 'sh'); // the new pane is the active one, not Claude's
+    await page.goto(c.url);
+    await tab(page, 'Sessions').click();
+    hook(OUTSIDE, '02-prompt.json', 'app', at);
+    const row = page.locator('main .row');
+    await expect(row).toContainText('Claude shares its window with other panes');
+    await expect(row.getByRole('button')).toHaveCount(0);
+  });
+
+  test('The screen says ended when Claude leaves', async ({ page }) => {
+    await openOutside(page);
+    await interrupt(page);
+    await expect(ended(page)).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('app');
+  });
+
+  test('End is not offered for an outside session', async ({ page }) => {
+    const { row } = await outsideRow(page);
+    await expect(row.getByRole('button', { name: /^End / })).toHaveCount(0);
+    await row.getByRole('button', { name: /^app/ }).click();
+    await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+    await expect(page.getByRole('button', { name: /^End\b/ })).toHaveCount(0);
+    // Nor what the Host serves only for its own sessions.
+    await expect(page.getByRole('button', { name: 'Scrollback' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Attach a file' })).toHaveCount(0);
+    await expect(page.getByRole('group', { name: 'Terminal keys' })).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'Message Claude' })).toBeEnabled();
+  });
+
+  test('The screen stays open when /clear ends the row it was opened from', async ({ page }) => {
+    const { at } = await openOutside(page);
+    // /clear: SessionEnd, then a SessionStart with a new id in the same pane.
+    const read = page.waitForResponse(async (r) => r.url().endsWith('/api/sessions') &&
+      (await r.json()).sessions.some((x: { id: string; status: string }) => x.id === OUTSIDE && x.status === 'ended'));
+    hook(OUTSIDE, '09-end.json', 'app', at);
+    hook('66666666-6666-4666-8666-666666666666', '01-startup.json', 'app', at);
+    await read;
+    await send(page, 'still here');
+    await expect(ended(page)).toHaveCount(0);
+    await interrupt(page);
+    await expect(ended(page)).toBeVisible();
+  });
+
+  test('A session that ended while the connection was down says so instead of reconnecting', async ({ page }) => {
+    // Once dropped, every attach fails as the Host's refusal of an ended session does: before it opens.
+    let drop = () => {};
+    let down = false;
+    await page.routeWebSocket(/\/terminal$/, (ws) => {
+      if (down) { void ws.close(); return; }
+      ws.connectToServer();
+      drop = () => { down = true; void ws.close({ code: 1011 }); };
+    });
+    const { at } = await openOutside(page);
+    drop();
+    await expect(page.getByText(/^Lost the connection to this session/)).toBeVisible();
+    hook(OUTSIDE, '09-end.json', 'app', at);
+    await expect(ended(page)).toBeVisible();
+  });
 });

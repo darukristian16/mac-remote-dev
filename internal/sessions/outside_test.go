@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -316,5 +317,30 @@ func TestShellInThePaneEndsTheSession(t *testing.T) {
 	s.check(context.Background(), true)
 	if x := board(t, s, fixtureID); x.Status != Ended || x.Openable || x.Why != "" {
 		t.Fatalf("%+v", x)
+	}
+}
+
+// The page reads the board again only when told: also when tmux says whether an outside session can
+// open, which no status change goes with.
+func TestAnAnswerAboutOpeningTellsTheBoard(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	s := outsideSupervisor(t, sock, pane)
+	told := 0
+	s.o.OnChange = func() { told++ }
+	s.check(context.Background(), true)
+	if told != 1 {
+		t.Fatalf("first check told the board %d times, want 1", told)
+	}
+	s.check(context.Background(), true)
+	if told != 1 {
+		t.Fatalf("a check that learned nothing new told the board (%d)", told)
+	}
+	run("split-window", "-t", pane, "sleep 600") // the new pane is the active one
+	if _, _, err := s.OpenView(context.Background(), fixtureID); !errors.Is(err, ErrRefused) {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+	if told != 2 {
+		t.Fatalf("a refused Open with a new reason told the board %d times in all, want 2", told)
 	}
 }

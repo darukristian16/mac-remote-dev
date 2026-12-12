@@ -7,7 +7,8 @@
  * On a touch screen a bar under the terminal holds the keys a phone keyboard lacks and a composer:
  * a native text field (dictation, autocorrect) whose Send types the text into Claude, then Enter, and
  * whose Insert types it without Enter. Its 📎 sends a file or photo to the Host (the device's own
- * picker: camera, photos, files) and adds the path it landed at to the text, unsent.
+ * picker: camera, photos, files) and adds the path it landed at to the text, unsent. The Host takes
+ * files only for sessions the Console started (attachable).
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ArrowDown, ArrowUp, CornerDownLeft, Paperclip, type LucideIcon } from 'lucide-preact';
@@ -80,8 +81,8 @@ const KEYBOARD_MIN_PX = 150;
 /** Keeps focus where it is (the composer or the terminal), so the phone keyboard stays open. */
 const keepFocus = (e: Event) => e.preventDefault();
 
-export function Terminal({ id, label, readOnly, onState }: {
-  id: string; label: string; readOnly: boolean; onState: (s: TerminalState, reason?: string) => void;
+export function Terminal({ id, label, readOnly, attachable, onState }: {
+  id: string; label: string; readOnly: boolean; attachable: boolean; onState: (s: TerminalState, reason?: string) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const term = useRef<XTerm | null>(null);
@@ -233,12 +234,16 @@ export function Terminal({ id, label, readOnly, onState }: {
           ))}
         </div>
         <form class="compose" onSubmit={onSubmit}>
-          <input ref={picker} type="file" hidden onChange={onPick} />
-          <button type="button" class="iconbtn" aria-label={uploading ? 'Attaching' : 'Attach a file'} aria-busy={uploading}
-            disabled={disabled || uploading} onPointerDown={keepFocus} onMouseDown={keepFocus}
-            onClick={() => { setUploadErr(''); picker.current?.click(); }}>
-            {uploading ? <span class="spin" aria-hidden="true" /> : <Icon of={Paperclip} />}
-          </button>
+          {attachable && (
+            <>
+              <input ref={picker} type="file" hidden onChange={onPick} />
+              <button type="button" class="iconbtn" aria-label={uploading ? 'Attaching' : 'Attach a file'} aria-busy={uploading}
+                disabled={disabled || uploading} onPointerDown={keepFocus} onMouseDown={keepFocus}
+                onClick={() => { setUploadErr(''); picker.current?.click(); }}>
+                {uploading ? <span class="spin" aria-hidden="true" /> : <Icon of={Paperclip} />}
+              </button>
+            </>
+          )}
           <label class="sr" for={`compose-${id}`}>Message Claude</label>
           <input id={`compose-${id}`} class="field" type="text" value={draft} placeholder="Message Claude" enterkeyhint="send"
             autocomplete="off" disabled={disabled} onInput={(e) => setDraft(e.currentTarget.value)} />
