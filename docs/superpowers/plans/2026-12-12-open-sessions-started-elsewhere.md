@@ -22,7 +22,7 @@
 
 ## Review Focus
 
-- A socket path that is a symlink, a regular file, another user's, or group/world-writable: refused, nothing run through it.
+- A socket path that is a symlink, a regular file, another user's, world-writable, or group-writable outside a private folder (owned by the user, mode `0700`): refused, nothing run through it.
 - The same pane id (`%3`) on a second server: never mixed up with the Console's.
 - A two-pane window where Claude's pane is not active: no Open, with the reason.
 - Two Phone tabs opening the same outside session: one view session, still there until the last leaves.
@@ -56,7 +56,7 @@
 - Consumes: `track.server`, `track.pane`, `Session.Openable`, `Session.Why` (Task 1).
 - Produces:
   - `func (s *Supervisor) tmuxOn(ctx context.Context, server string, args ...string) (string, error)`: runs tmux like `s.tmux`, adding `-S server` when `server != "" && server != s.socket`.
-  - `func checkSocket(path string, uid int) error`: nil only if `path` is absolute, `Lstat` is a socket (not a symlink), owned by `uid`, and mode has no group/other write bits.
+  - `func checkSocket(path string, uid int) error`: nil only if `path` is absolute, `Lstat` is a socket (not a symlink), owned by `uid`, not world-writable, and, if group-writable, its parent is per `Lstat` a directory owned by `uid` with mode `& 0o077 == 0`.
   - `type paneFacts struct { Exists bool; Command string; Panes int; Active bool; Session string; WindowID string }`
   - `func (s *Supervisor) inspect(ctx context.Context, server, pane string) (paneFacts, bool)`: one `display-message -p -t pane` with a tab-separated format of `#{pane_id}`, `#{pane_current_command}`, `#{window_panes}`, `#{pane_active}`, `#{session_name}`, `#{window_id}`; `false` when tmux cannot be read (keep what we know).
   - `func atShell(cmd string) bool` (true for `sh bash zsh fish dash ksh tcsh`, also with a leading `-`).

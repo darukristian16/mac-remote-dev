@@ -2,9 +2,11 @@ package sessions
 
 import (
 	"context"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -101,6 +103,101 @@ func TestCheckSocketRefusesRegularFileSymlinkAndWritableSocket(t *testing.T) {
 			t.Fatal("accepted")
 		}
 	})
+}
+
+// socketIn listens on a unix socket with the given mode in a new folder with the given mode. The
+// names are short: a socket path is length-limited.
+func socketIn(t *testing.T, dirMode, sockMode os.FileMode) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "cs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "s")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	if err := os.Chmod(sock, sockMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, dirMode); err != nil {
+		t.Fatal(err)
+	}
+	return sock
+}
+
+func TestCheckSocketJudgesAWritableSocketByItsFolder(t *testing.T) {
+	cases := []struct {
+		name              string
+		dirMode, sockMode os.FileMode
+		ok                bool
+	}{
+		{"group-writable in a private folder", 0o700, 0o660, true},
+		{"group-writable in a group-readable folder", 0o750, 0o660, false},
+		{"group-writable in a folder others can search", 0o701, 0o660, false},
+		{"world-writable in a private folder", 0o700, 0o662, false},
+		{"not group-writable needs no private folder", 0o755, 0o600, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := checkSocket(socketIn(t, c.dirMode, c.sockMode), os.Getuid())
+			if (err == nil) != c.ok {
+				t.Fatalf("err = %v, want accepted = %v", err, c.ok)
+			}
+		})
+	}
+}
+
+func TestCheckSocketRefusesAGroupWritableSocketInASymlinkedFolder(t *testing.T) {
+	sock := socketIn(t, 0o700, 0o660)
+	links, err := os.MkdirTemp("", "cl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(links) })
+	link := filepath.Join(links, "d")
+	if err := os.Symlink(filepath.Dir(sock), link); err != nil {
+		t.Fatal(err)
+	}
+	if checkSocket(filepath.Join(link, "s"), os.Getuid()) == nil {
+		t.Fatal("accepted")
+	}
+}
+
+// A server named with -L (like the default one) gets a group-writable socket in tmux's private folder.
+func TestCheckSocketAcceptsARealTmuxNamedSocket(t *testing.T) {
+	real, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Skip("tmux is not installed")
+	}
+	name := "cvt" + strconv.Itoa(os.Getpid())
+	run := func(args ...string) string {
+		out, err := exec.Command(real, append([]string{"-L", name, "-f", "/dev/null"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("tmux %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	var sock string
+	t.Cleanup(func() {
+		_ = exec.Command(real, "-L", name, "kill-server").Run()
+		if sock != "" {
+			_ = os.Remove(sock) // tmux can leave the file behind
+		}
+	})
+	run("new-session", "-d", "sleep 30")
+	sock = run("display-message", "-p", "#{socket_path}")
+	fi, err := os.Lstat(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("socket mode %v", fi.Mode().Perm())
+	if err := checkSocket(sock, os.Getuid()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestInspectReadsAPane(t *testing.T) {

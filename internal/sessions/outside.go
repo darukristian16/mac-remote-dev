@@ -26,7 +26,8 @@ const (
 )
 
 // checkSocket is nil only if path is an absolute, unlinked socket owned by uid that nobody else can
-// write to.
+// write to: never world-writable, and group-writable only inside a folder private to uid, where the
+// group cannot reach it. tmux makes its default and -L sockets that way (measured, tmux 3.8).
 func checkSocket(path string, uid int) error {
 	if !filepath.IsAbs(path) {
 		return errors.New("socket path is not absolute")
@@ -38,14 +39,28 @@ func checkSocket(path string, uid int) error {
 	if fi.Mode()&os.ModeSocket == 0 || fi.Mode()&os.ModeSymlink != 0 {
 		return errors.New("not a socket")
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || int(st.Uid) != uid {
+	if !ownedBy(fi, uid) {
 		return errors.New("socket is not owned by the owner")
 	}
-	if fi.Mode().Perm()&0o022 != 0 {
+	if fi.Mode().Perm()&0o002 != 0 {
 		return errors.New("socket is writable by others")
 	}
+	if fi.Mode().Perm()&0o020 != 0 {
+		dir, err := os.Lstat(filepath.Dir(path))
+		if err != nil {
+			return err
+		}
+		if !dir.IsDir() || !ownedBy(dir, uid) || dir.Mode().Perm()&0o077 != 0 {
+			return errors.New("socket is group-writable outside a private folder")
+		}
+	}
 	return nil
+}
+
+// ownedBy reports whether fi's file belongs to uid.
+func ownedBy(fi os.FileInfo, uid int) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == uid
 }
 
 // paneFacts is what tmux says about one pane.
