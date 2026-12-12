@@ -138,6 +138,8 @@ type Supervisor struct {
 	url      string              // the Console's address on the tailnet (SetURL)
 	views    map[string]*viewUse // views open on sessions the Console did not start, by viewKey
 	viewMu   sync.Mutex          // one view made or removed at a time
+
+	onWatchEnd func() // tests: called as a view's watcher stops
 }
 
 // New returns a Supervisor. Call Run to watch the sessions.

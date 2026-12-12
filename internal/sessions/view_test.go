@@ -68,7 +68,19 @@ func ownerSession(run func(args ...string) string, cmd string) string {
 	run("new-session", "-d", "-s", "odoo-dev", "-n", "shell", "sleep 600")
 	pane := run("new-window", "-t", "odoo-dev:", "-n", "claude", "-P", "-F", "#{pane_id}", cmd)
 	run("select-window", "-t", "odoo-dev:shell")
+	settle(run, pane, cmd)
 	return pane
+}
+
+// settle waits a little for pane to run cmd: tmux starts it through the shell, which shows as the
+// pane's command until it has exec'd.
+func settle(run func(args ...string) string, pane, cmd string) {
+	want, _, _ := strings.Cut(cmd, " ")
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if run("display-message", "-p", "-t", pane, "#{pane_current_command}") == want {
+			return
+		}
+	}
 }
 
 // layout is a server's sessions and their windows, current ones marked, without views.
@@ -134,7 +146,7 @@ func TestOpenViewOnAnotherServerLeavesTheOwnersTmuxAsItWas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v != (View{Server: sock, Name: viewName}) {
+	if v.Server != sock || v.Name != viewName {
 		t.Fatalf("%+v", v)
 	}
 	if got := layout(run); got != before {
@@ -179,7 +191,7 @@ func TestOpenViewOnTheConsolesOwnServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v != (View{Name: viewName}) {
+	if v.Server != "" || v.Name != viewName {
 		t.Fatalf("%+v", v)
 	}
 	if got := own("show-options", "-v", "-t", "="+viewName+":", "status"); got != "off" {
@@ -394,7 +406,8 @@ func TestViewClosesWhenThePaneIsGone(t *testing.T) {
 	}
 }
 
-func TestViewClosesWhenTheSessionEnds(t *testing.T) {
+// A SessionEnd with Claude still in the pane is /clear: the owner keeps working in the same view.
+func TestViewStaysOpenAcrossSessionEnd(t *testing.T) {
 	sock, run := newServer(t)
 	pane := ownerSession(run, "sleep 600")
 	s, _ := viewSupervisor(t)
@@ -406,12 +419,116 @@ func TestViewClosesWhenTheSessionEnds(t *testing.T) {
 	if err := s.Hook(pane, sock+",1,0", fixture(t, "09-end.json", "/Users/owner")); err != nil {
 		t.Fatal(err)
 	}
+	time.Sleep(5 * s.o.Poll)
+	if isClosed(left) || !hasSession(run, v.Name) {
+		t.Fatal("a SessionEnd with Claude in the pane closed the view")
+	}
+	run("kill-pane", "-t", pane) // the pane going still closes it
 	select {
 	case <-left:
 	case <-time.After(3*s.o.Poll + 300*time.Millisecond):
 		t.Fatal("left did not close")
 	}
 	eventually(t, time.Second, "the view went", func() bool { return !hasSession(run, v.Name) })
+}
+
+// After /clear the pane's new session id is a new row with a view of its own; the old view lives
+// until its last user closes it, and closing it leaves the new one.
+func TestClearMovesTheRowToANewViewWithoutLeaks(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	s, _ := viewSupervisor(t)
+	hookFrom(t, s, sock, pane)
+	ctx := context.Background()
+	old, oldLeft, err := s.OpenView(ctx, fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Hook(pane, sock+",1,0", fixture(t, "09-end.json", "/Users/owner")); err != nil {
+		t.Fatal(err)
+	}
+	const newID = "9a8b7c6d-0000-4000-8000-000000000001"
+	start := strings.ReplaceAll(string(fixture(t, "01-startup.json", "/Users/owner")), fixtureID, newID)
+	if err := s.Hook(pane, sock+",1,0", []byte(start)); err != nil {
+		t.Fatal(err)
+	}
+	nv, newLeft, err := s.OpenView(ctx, newID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nv.Name != "cv-9a8b7c6d" || nv.Name == old.Name {
+		t.Fatalf("new view %+v, old %+v", nv, old)
+	}
+	if got := views(run); len(got) != 2 {
+		t.Fatalf("views %v", got)
+	}
+	s.CloseView(ctx, old)
+	if hasSession(run, old.Name) || !hasSession(run, nv.Name) {
+		t.Fatalf("after closing the old view: %v", views(run))
+	}
+	if isClosed(oldLeft) || isClosed(newLeft) {
+		t.Fatal("Claude did not leave")
+	}
+	s.CloseView(ctx, nv)
+	if views(run) != nil {
+		t.Fatalf("views left: %v", views(run))
+	}
+	s.mu.Lock()
+	n := len(s.views)
+	s.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d views still counted", n)
+	}
+}
+
+// A view is never handed to another session, and a session whose pane moved gets a view of its new
+// pane; a close of the old view does not touch the new one.
+func TestAViewBelongsToOneSessionAndPane(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	s, _ := viewSupervisor(t)
+	hookFrom(t, s, sock, pane)
+	ctx := context.Background()
+	v, left, err := s.OpenView(ctx, fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("another session with the same first 8", func(t *testing.T) {
+		const twin = "5b0c2a8e-ffff-4000-8000-000000000002"
+		other := run("new-window", "-t", "odoo-dev:", "-P", "-F", "#{pane_id}", "sleep 600")
+		settle(run, other, "sleep 600")
+		ev := strings.ReplaceAll(string(fixture(t, "02-prompt.json", "/Users/owner")), fixtureID, twin)
+		if err := s.Hook(other, sock+",1,0", []byte(ev)); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.OpenView(ctx, twin); !errors.Is(err, ErrRefused) {
+			t.Fatalf("got another session's view: %v", err)
+		}
+	})
+	t.Run("pane moved", func(t *testing.T) {
+		moved := run("new-window", "-t", "odoo-dev:", "-n", "moved", "-P", "-F", "#{pane_id}", "sleep 600")
+		settle(run, moved, "sleep 600")
+		hookFrom(t, s, sock, moved)
+		nv, _, err := s.OpenView(ctx, fixtureID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := run("display-message", "-p", "-t", "="+nv.Name+":", "#{window_id}"),
+			run("display-message", "-p", "-t", moved, "#{window_id}"); got != want {
+			t.Fatalf("the view shows %s, Claude is now in %s", got, want)
+		}
+		if !isClosed(left) {
+			t.Fatal("the old view's users were not told it went")
+		}
+		s.CloseView(ctx, v) // the old open: must not count down the new view
+		if !hasSession(run, nv.Name) {
+			t.Fatal("closing the old view removed the new one")
+		}
+		s.CloseView(ctx, nv)
+		if hasSession(run, nv.Name) {
+			t.Fatal("the new view outlived its user")
+		}
+	})
 }
 
 // watcher is the done channel of the goroutine watching v, or nil if none.
@@ -555,7 +672,9 @@ func TestOpenViewRefusesWhatItCannotOpen(t *testing.T) {
 	t.Run("a view", func(t *testing.T) {
 		s, _ := viewSupervisor(t)
 		run("new-session", "-d", "-s", "cv-other", "sleep 600")
-		hookFrom(t, s, sock, run("display-message", "-p", "-t", "cv-other:", "#{pane_id}"))
+		p := run("display-message", "-p", "-t", "cv-other:", "#{pane_id}")
+		settle(run, p, "sleep 600")
+		hookFrom(t, s, sock, p)
 		if _, _, err := s.OpenView(ctx, fixtureID); !errors.Is(err, ErrRefused) || err.Error() != "This is a Console view" {
 			t.Fatal(err)
 		}
@@ -608,9 +727,18 @@ func TestShutdownSweepsViewsAndLeavesOutsideSessions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			done := watcher(s, v)
 			before := layout(run)
 			if err := s.Shutdown(context.Background()); err != nil {
 				t.Fatal(err)
+			}
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("a watcher outlived Console off")
+			}
+			if w := watcher(s, v); w != nil {
+				t.Fatal("Console off kept counting a view")
 			}
 			if hasSession(run, v.Name) {
 				t.Fatal("the view outlived Console off")
@@ -694,5 +822,128 @@ func TestAnUnreadablePaneIsNotProbedEveryPoll(t *testing.T) {
 	s.check(ctx, true) // the periodic full check tries again
 	if n() != 2 {
 		t.Fatalf("full check: %d probes", n())
+	}
+}
+
+// A stopping watcher is not a running one: a user who opens while the last one stops is watched.
+func TestReopenWhileTheWatcherStopsIsWatched(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	s, _ := viewSupervisor(t)
+	hookFrom(t, s, sock, pane)
+	gate, ending := make(chan struct{}), make(chan struct{}, 8)
+	var once atomic.Bool
+	s.onWatchEnd = func() {
+		if once.CompareAndSwap(false, true) {
+			ending <- struct{}{}
+			<-gate // the first watcher is held between its stop and its end
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if _, _, err := s.OpenView(ctx, fixtureID); err != nil {
+		t.Fatal(err)
+	}
+	cancel() // the phone's connection drops...
+	<-ending
+	_, left, err := s.OpenView(context.Background(), fixtureID) // ...and it reconnects at once
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(gate)
+	run("kill-pane", "-t", pane)
+	select {
+	case <-left:
+	case <-time.After(3*s.o.Poll + 500*time.Millisecond):
+		t.Fatal("nobody watches the reopened view")
+	}
+}
+
+// A track with a pane and no server (a board file written by hand, or an old one) is not on the
+// Console's server: it is refused, and no tmux runs for it.
+func TestATrackWithAPaneAndNoServerIsRefusedWithoutRunningTmux(t *testing.T) {
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	fake := filepath.Join(dir, "tmux")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho \"$@\" >> "+calls+"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "sessions.json")
+	entry := `[{"id":"` + fixtureID + `","project":"/p","started":"2026-12-12T10:00:00Z","owned":false,"status":"working","changed":"2026-12-12T10:00:00Z","pane":"%3"}]`
+	if err := os.WriteFile(file, []byte(entry), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Options{Programs: hostprog.Programs{hostprog.Tmux: fake}, Board: file, Boot: func() time.Time { return time.Time{} }})
+	s.socket = ourSocket
+	if _, _, err := s.OpenView(context.Background(), fixtureID); !errors.Is(err, ErrRefused) || err.Error() != "This tmux server is not the owner's" {
+		t.Fatal(err)
+	}
+	s.check(context.Background(), true)
+	if x := board(t, s, fixtureID); x.Openable || x.Why != "This tmux server is not the owner's" || x.Status == Ended {
+		t.Fatalf("%+v", x)
+	}
+	if b, err := os.ReadFile(calls); err == nil {
+		t.Fatalf("tmux ran: %s", b)
+	}
+}
+
+func TestOpenViewRefusesOnceTheConsoleIsTurningOff(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	s, _ := viewSupervisor(t)
+	hookFrom(t, s, sock, pane)
+	s.mu.Lock()
+	s.off = true
+	s.mu.Unlock()
+	if _, _, err := s.OpenView(context.Background(), fixtureID); !errors.Is(err, ErrRefused) || err.Error() != "The Console is turning off." {
+		t.Fatal(err)
+	}
+	if views(run) != nil {
+		t.Fatal("a view was made")
+	}
+}
+
+func TestOpenViewRefusesAnIdThatCannotNameAView(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	s, _ := viewSupervisor(t)
+	const bad = "a b;kill-server"
+	s.mu.Lock()
+	s.others[bad] = &other{s: Session{ID: bad}, t: &track{status: Working, pane: pane, server: sock}}
+	s.mu.Unlock()
+	if _, _, err := s.OpenView(context.Background(), bad); !errors.Is(err, ErrRefused) {
+		t.Fatal(err)
+	}
+	if views(run) != nil {
+		t.Fatal("a view was made")
+	}
+}
+
+func TestOpenViewWithAnEndedContextMakesNothing(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	s, own := viewSupervisor(t)
+	hookFrom(t, s, sock, pane)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := s.OpenView(ctx, fixtureID); err == nil {
+		t.Fatal("opened")
+	}
+	if views(run) != nil || views(own) != nil {
+		t.Fatal("a view was made")
+	}
+}
+
+// The view's locked key table needs no binding of its own: none is added to the owner's server.
+func TestAViewAddsNoKeyBindings(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	before := run("list-keys")
+	s, _ := viewSupervisor(t)
+	hookFrom(t, s, sock, pane)
+	if _, _, err := s.OpenView(context.Background(), fixtureID); err != nil {
+		t.Fatal(err)
+	}
+	if got := run("list-keys"); got != before {
+		t.Fatal("the owner's key bindings changed")
 	}
 }
