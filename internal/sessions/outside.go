@@ -81,8 +81,15 @@ func (s *Supervisor) tmuxOn(ctx context.Context, server string, args ...string) 
 	return s.tmux(ctx, args...)
 }
 
-// isOwnServer reports whether server is the Console's own tmux server.
+// isOwnServer reports whether server is the Console's own tmux server. It takes s.mu.
 func (s *Supervisor) isOwnServer(server string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.isOwnServerLocked(server)
+}
+
+// isOwnServerLocked is isOwnServer for a caller that holds s.mu.
+func (s *Supervisor) isOwnServerLocked(server string) bool {
 	return s.socket != "" && filepath.Clean(server) == filepath.Clean(s.socket)
 }
 

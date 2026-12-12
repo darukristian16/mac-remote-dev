@@ -232,7 +232,7 @@ func (s *Supervisor) SweepViews(ctx context.Context) {
 		dropped = append(dropped, u)
 	}
 	for _, o := range s.others {
-		if !o.owned && o.t.server != "" && !s.isOwnServer(o.t.server) && !slices.Contains(servers, o.t.server) {
+		if !o.owned && o.t.server != "" && !s.isOwnServerLocked(o.t.server) && !slices.Contains(servers, o.t.server) {
 			servers = append(servers, o.t.server)
 		}
 	}

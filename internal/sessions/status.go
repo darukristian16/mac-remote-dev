@@ -130,7 +130,7 @@ func (s *Supervisor) applyHook(ev HookEvent, pane, tmux string, w *waiting) *tra
 	s.mu.Lock()
 	// Only a pane on the Console's own tmux server can match a session the Console started.
 	ownPane := pane
-	if server == "" || s.socket == "" || filepath.Clean(server) != filepath.Clean(s.socket) {
+	if server == "" || !s.isOwnServerLocked(server) {
 		ownPane = ""
 	}
 	t, owned := s.trackFor(ev, ownPane, now)
