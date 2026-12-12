@@ -25,12 +25,15 @@ const (
 	consoleViewName = "cv-"
 )
 
-// checkSocket is nil only if path is an absolute, unlinked socket owned by uid that nobody else can
-// write to: never world-writable, and group-writable only inside a folder private to uid, where the
+// checkSocket is nil only if path is an absolute, clean, unlinked socket owned by uid that nobody else
+// can write to: never world-writable, and group-writable only inside a folder private to uid, where the
 // group cannot reach it. tmux makes its default and -L sockets that way (measured, tmux 3.8).
 func checkSocket(path string, uid int) error {
 	if !filepath.IsAbs(path) {
 		return errors.New("socket path is not absolute")
+	}
+	if path != filepath.Clean(path) {
+		return errors.New("socket path is not clean")
 	}
 	fi, err := os.Lstat(path)
 	if err != nil {

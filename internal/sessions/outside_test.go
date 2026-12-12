@@ -344,3 +344,14 @@ func TestAnAnswerAboutOpeningTellsTheBoard(t *testing.T) {
 		t.Fatalf("a refused Open with a new reason told the board %d times in all, want 2", told)
 	}
 }
+
+// A socket is named one way only: a path that needs cleaning is refused, though it reaches the socket.
+func TestCheckSocketRefusesAPathThatIsNotClean(t *testing.T) {
+	sock, _ := newServer(t)
+	dir, name := filepath.Dir(sock), filepath.Base(sock)
+	for _, p := range []string{dir + "/./" + name, dir + "//" + name, dir + "/../" + filepath.Base(dir) + "/" + name} {
+		if checkSocket(p, os.Getuid()) == nil {
+			t.Errorf("accepted %q", p)
+		}
+	}
+}

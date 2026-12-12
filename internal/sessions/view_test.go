@@ -47,10 +47,17 @@ func viewSupervisor(t *testing.T) (*Supervisor, func(args ...string) string) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	t.Cleanup(func() { _ = exec.Command(wrapper, "kill-server").Run() })
+	var sock string
+	t.Cleanup(func() {
+		_ = exec.Command(wrapper, "kill-server").Run()
+		if sock != "" {
+			_ = os.Remove(sock) // tmux can leave the file behind
+		}
+	})
 	run("new-session", "-d", "-s", "base", "sleep 600")
+	sock = run("display-message", "-p", "-t", "base:", "#{socket_path}")
 	s := New(Options{Programs: hostprog.Programs{hostprog.Tmux: wrapper}, Poll: 50 * time.Millisecond})
-	s.socket = run("display-message", "-p", "-t", "base:", "#{socket_path}")
+	s.socket = sock
 	return s, run
 }
 
