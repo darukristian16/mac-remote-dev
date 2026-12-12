@@ -363,8 +363,8 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 	for _, o := range s.others {
 		if o.t.status != Ended {
 			pane := o.t.pane
-			if o.t.server != "" && s.socket != "" && o.t.server != filepath.Clean(s.socket) {
-				pane = "" // another tmux server: the Console's tmux cannot tell whether that pane exists
+			if s.socket == "" || o.t.server != filepath.Clean(s.socket) {
+				pane = "" // not provably the Console's tmux server: it cannot tell whether that pane exists
 			}
 			jobs = append(jobs, job{t: o.t, path: o.t.transcript, pane: pane})
 		}

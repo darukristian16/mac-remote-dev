@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -326,5 +327,44 @@ func TestAnUnusableServerPathIsNotKept(t *testing.T) {
 			t.Fatalf("%q: outside session %+v", tmux, o)
 		}
 		s.mu.Unlock()
+	}
+}
+
+// checkWithFakeTmux runs check(panesToo) on a Supervisor whose tmux says every pane is gone, and
+// reports the outside session's status and whether tmux was asked at all.
+func checkWithFakeTmux(t *testing.T, socket, tmux string) (Status, bool) {
+	t.Helper()
+	bin := t.TempDir()
+	log := filepath.Join(bin, "calls")
+	script := "#!/bin/sh\necho \"$@\" >> " + log + "\necho \"can't find pane\" >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := &clock{t: time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)}
+	s := New(Options{Now: c.now, Programs: hostprog.InDir(bin)})
+	s.socket = socket
+	if err := s.Hook("%7", tmux, fixture(t, "02-prompt.json", "/Users/owner")); err != nil {
+		t.Fatal(err)
+	}
+	s.check(context.Background(), true)
+	_, err := os.Stat(log)
+	return board(t, s, fixtureID).Status, err == nil
+}
+
+func TestCheckDoesNotProbeAPaneOnAnotherServer(t *testing.T) {
+	for name, socket := range map[string]string{"console socket known": ourSocket, "console socket unknown": ""} {
+		t.Run(name, func(t *testing.T) {
+			st, probed := checkWithFakeTmux(t, socket, "/tmp/other/sock,1,0")
+			if probed || st == Ended {
+				t.Fatalf("probed=%v status=%s", probed, st)
+			}
+		})
+	}
+}
+
+func TestCheckEndsAnOutsideSessionWhoseOwnServerLostItsPane(t *testing.T) {
+	st, probed := checkWithFakeTmux(t, ourSocket, ourTmux)
+	if !probed || st != Ended {
+		t.Fatalf("probed=%v status=%s", probed, st)
 	}
 }
