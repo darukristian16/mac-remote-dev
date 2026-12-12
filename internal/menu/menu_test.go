@@ -28,6 +28,9 @@ type console struct {
 }
 
 func (c *console) Hook(string, string, []byte) error { return nil }
+func (c *console) Hold(context.Context, string, string, []byte) (sessions.Decision, error) {
+	return "", nil
+}
 func (c *console) Usage(context.Context) sessions.Usage {
 	c.mu.Lock()
 	defer c.mu.Unlock()

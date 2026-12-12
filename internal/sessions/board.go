@@ -66,7 +66,15 @@ func (s *Supervisor) save() {
 	}
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
-	b, err := json.Marshal(s.List())
+	l := s.List()
+	for i := range l {
+		// A restarted Console holds no prompt, and the command waiting is not kept on disk: the
+		// session's line names it when the call has no description.
+		if l[i].Ask != nil {
+			l[i].Detail, l[i].Ask = "Asks to use Bash", nil
+		}
+	}
+	b, err := json.Marshal(l)
 	if err == nil {
 		tmp := s.o.Board + ".tmp"
 		if err = os.MkdirAll(filepath.Dir(s.o.Board), 0o700); err == nil {

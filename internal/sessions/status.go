@@ -55,6 +55,8 @@ type track struct {
 	pane       string // $TMUX_PANE of its last event; empty outside tmux
 	transcript string
 	openTools  map[string]bool // PreToolUse without its PostToolUse yet
+	bash       []bashCall      // the Bash ones of openTools with their commands, oldest first
+	asks       []*waiting      // permission prompts held open, oldest first
 	seenMod    time.Time       // the transcript's mtime when it was last read
 	hookID     string          // Claude's current session id (differs from a Console id after /clear)
 }
@@ -84,6 +86,7 @@ type HookEvent struct {
 	NotificationType     string          `json:"notification_type"`
 	LastAssistantMessage string          `json:"last_assistant_message"`
 	Error                string          `json:"error"`
+	AgentID              string          `json:"agent_id"` // set on a subagent's events
 }
 
 var hookID = regexp.MustCompile(`^[0-9A-Za-z-]{1,64}$`)
@@ -92,16 +95,31 @@ var paneID = regexp.MustCompile(`^%[0-9]{1,9}$`)
 // Hook applies one hook event. pane is the hook's $TMUX_PANE and tmux its $TMUX (both "" outside tmux).
 // Pane ids repeat across tmux servers, so a pane counts only on the tmux server the Console uses.
 func (s *Supervisor) Hook(pane, tmux string, raw []byte) error {
+	ev, err := parseHook(raw)
+	if err != nil {
+		return err
+	}
+	s.applyHook(ev, pane, tmux, nil)
+	return nil
+}
+
+func parseHook(raw []byte) (HookEvent, error) {
 	var ev HookEvent
 	if err := json.Unmarshal(raw, &ev); err != nil {
-		return errors.New("not a hook event: " + err.Error())
+		return ev, errors.New("not a hook event: " + err.Error())
 	}
 	if !hookID.MatchString(ev.SessionID) {
-		return errors.New("the hook event has no valid session_id")
+		return ev, errors.New("the hook event has no valid session_id")
 	}
 	if ev.Event == "" {
-		return errors.New("the hook event has no hook_event_name")
+		return ev, errors.New("the hook event has no hook_event_name")
 	}
+	return ev, nil
+}
+
+// applyHook applies ev to its session and returns that session's track, or nil if it has none. A
+// prompt w is added in the same step, so that no later event can slip between the two and miss it.
+func (s *Supervisor) applyHook(ev HookEvent, pane, tmux string, w *waiting) *track {
 	if !paneID.MatchString(pane) {
 		pane = ""
 	}
@@ -116,8 +134,12 @@ func (s *Supervisor) Hook(pane, tmux string, raw []byte) error {
 		s.mu.Unlock()
 		return nil
 	}
-	before := *t
+	before, shown := *t, oldest(t)
 	apply(t, ev, owned, now)
+	if w != nil {
+		addPrompt(t, w)
+		showOldest(t)
+	}
 	t.lastEvent = now
 	if pane != "" {
 		t.pane = pane
@@ -129,12 +151,12 @@ func (s *Supervisor) Hook(pane, tmux string, raw []byte) error {
 	if t.status != before.status || t.detail != before.detail {
 		t.changed = now
 	}
-	changed := t.status != before.status || t.detail != before.detail || t.mode != before.mode
+	changed := t.status != before.status || t.detail != before.detail || t.mode != before.mode || oldest(t) != shown
 	s.mu.Unlock()
 	if changed {
 		s.notify()
 	}
-	return nil
+	return t
 }
 
 // trackFor finds or makes the track an event belongs to. Called with s.mu held.
@@ -193,22 +215,26 @@ func apply(t *track, ev HookEvent, owned bool, now time.Time) {
 		} else {
 			t.status, t.detail = Done, ""
 		}
-		clear(t.openTools)
+		releaseAll(t)
+		clearTools(t)
 	case "UserPromptSubmit":
 		t.status, t.detail = Working, oneLine(ev.Prompt)
-		clear(t.openTools)
+		releaseAll(t)
+		clearTools(t)
 	case "PreToolUse":
 		t.status, t.detail = Working, toolLine(ev.ToolName, ev.ToolInput)
 		if ev.ToolUseID != "" {
 			t.openTools[ev.ToolUseID] = true
 		}
+		callStarted(t, ev)
 	case "PostToolUse", "PostToolUseFailure":
 		t.status = Working
 		delete(t.openTools, ev.ToolUseID)
+		callFinished(t, ev.ToolUseID)
 	case "SubagentStart":
 		t.status = Working
 	case "PermissionRequest":
-		t.status, t.detail = NeedsYou, "Asks to use "+toolLine(ev.ToolName, ev.ToolInput)
+		t.status, t.detail = NeedsYou, askLine(ev)
 	case "Notification":
 		switch ev.NotificationType {
 		case "permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input":
@@ -218,18 +244,41 @@ func apply(t *track, ev HookEvent, owned bool, now time.Time) {
 		}
 	case "Stop":
 		t.status, t.detail = Done, oneLine(ev.LastAssistantMessage)
-		clear(t.openTools)
+		releaseAll(t)
+		clearTools(t)
 	case "StopFailure":
 		t.status, t.detail = Failed, failureWords(ev.Error)
-		clear(t.openTools)
+		releaseAll(t)
+		clearTools(t)
 	case "SessionEnd":
+		releaseAll(t)
 		// A session the Console started ends when its tmux pane does: `/clear` sends SessionEnd and
 		// then a SessionStart with a new id in the same pane.
 		if !owned {
 			t.status, t.detail = Ended, ""
-			clear(t.openTools)
+			clearTools(t)
 		}
 	}
+	showOldest(t)
+}
+
+// clearTools forgets the tool calls under way.
+func clearTools(t *track) {
+	clear(t.openTools)
+	t.bash = nil
+}
+
+// oldest is the prompt the board shows for t, or nil.
+func oldest(t *track) *waiting {
+	if len(t.asks) == 0 {
+		return nil
+	}
+	return t.asks[0]
+}
+
+// askLine is the line of a session that asks for permission.
+func askLine(ev HookEvent) string {
+	return "Asks to use " + toolLine(ev.ToolName, ev.ToolInput)
 }
 
 var failures = map[string]string{
@@ -341,9 +390,11 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 		switch {
 		case gone:
 			t.status, t.detail = Ended, ""
+			releaseAll(t)
 		case interrupted:
 			t.status, t.detail = Done, "Interrupted"
-			clear(t.openTools)
+			releaseAll(t)
+			clearTools(t)
 		case t.status == Working && len(t.openTools) == 0 && now.Sub(last) >= s.o.IdleDone:
 			t.status = Done
 		// Needs you stays until an event or its pane says otherwise: a prompt left overnight still waits.
@@ -451,7 +502,8 @@ func (s *Supervisor) endOwned(x Session) {
 		t = &track{}
 	}
 	t.status, t.detail, t.changed = Ended, "", s.o.Now()
-	clear(t.openTools)
+	releaseAll(t)
+	clearTools(t)
 	x.Tmux = ""
 	s.others[x.ID] = &other{s: x, t: t, owned: true}
 	s.trimEnded()
@@ -486,11 +538,15 @@ func (s *Supervisor) trimEnded() {
 }
 
 func withTrack(x Session, t *track, owned bool) Session {
-	x.Owned = owned
+	x.Owned, x.Ask = owned, nil
 	if t == nil {
 		x.Status, x.Changed = Done, x.Started
 		return x
 	}
 	x.Status, x.Mode, x.Detail, x.Changed = t.status, t.mode, t.detail, t.changed.UTC().Truncate(time.Second)
+	if w := oldest(t); w != nil {
+		a := w.ask
+		x.Ask = &a
+	}
 	return x
 }

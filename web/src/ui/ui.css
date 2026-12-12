@@ -101,6 +101,25 @@ button.row-main:active { background: var(--surface-2); }
 .row-meta.mono { font: var(--t-code); }
 .row-trail { flex: none; padding-right: var(--s-3); }
 .row-text > .field-err { margin-top: var(--s-1); }
+/* a row that asks: the command and its answers on lines of their own, in line with the row's text */
+.row:has(> .ask, > .ask-err) { flex-wrap: wrap; }
+.ask, .ask-err { flex-basis: 100%; min-width: 0; padding: 0 var(--s-3) var(--s-3) calc(var(--s-5) + 22px + var(--s-4)); }
+.ask { display: flex; flex-direction: column; gap: var(--s-2); }
+.ask-what { display: flex; flex-direction: column; gap: var(--s-2); }
+.ask-what > p { margin: 0; overflow-wrap: anywhere; }
+.ask-actions { display: flex; justify-content: flex-end; gap: var(--s-3); }
+/* a command to approve: whole, wrapped, never cut. Every space takes room (break-spaces), or a long
+   run of them at a line's end would vanish and one command would read as two */
+.cmd { margin: 0; padding: var(--s-3); border-radius: var(--r-sm); background: var(--surface-2); font: var(--t-code); color: var(--text); white-space: break-spaces; overflow-wrap: anywhere; }
+/* a line of the command; where it wraps it hangs. The space above a new line tells it from a wrapped
+   one even when it starts with spaces or a tab. It wraps as a terminal does, anywhere and only when
+   full: breaking after a word or a hyphen would hide whether a space is there */
+.cmd-line { display: block; min-height: 1lh; padding-left: 2ch; text-indent: -2ch; white-space: break-spaces; line-break: anywhere; word-break: break-all; }
+.cmd-line + .cmd-line { margin-top: var(--s-2); }
+.ask-folder { font: var(--t-code); white-space: break-spaces; line-break: anywhere; word-break: break-all; }
+/* shown in the order it is stored: right-to-left letters cannot reorder what is approved. Each block
+   needs it: an override does not reach into the blocks inside */
+.cmd, .cmd-line, .ask-folder { direction: ltr; unicode-bidi: bidi-override; }
 
 .kv { display: flex; justify-content: space-between; align-items: center; gap: var(--s-3); min-height: var(--s-8); }
 .kv > :first-child { color: var(--text-2); }

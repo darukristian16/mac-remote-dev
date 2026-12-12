@@ -81,11 +81,12 @@ func TestInstallKeepsEverythingElseAndIsIdempotent(t *testing.T) {
 	if doc.Model != "opus" || doc.Theme != "dark" || doc.Permissions == nil {
 		t.Fatalf("other settings changed: %s", after)
 	}
+	plain := strings.Count(after, `"command": "`+cmd+`"`)
+	waiting := strings.Count(after, `"command": "`+cmd+` --wait"`)
+	if plain != len(Events)-1 || waiting != 1 {
+		t.Fatalf("%d plain and %d waiting Console hooks, want %d and 1", plain, waiting, len(Events)-1)
+	}
 	for _, ev := range Events {
-		n := strings.Count(after, `"command": "`+strings.ReplaceAll(cmd, `'`, `'`)+`"`)
-		if n != len(Events) {
-			t.Fatalf("%d Console hooks, want one per event (%d)", n, len(Events))
-		}
 		if len(doc.Hooks[ev]) == 0 {
 			t.Fatalf("no %s hook", ev)
 		}
@@ -177,6 +178,10 @@ func TestInstallAcceptsItsHookAfterClaudeRewritesTheFile(t *testing.T) {
 	var evs []string
 	for _, ev := range Events {
 		groups := ourGroup
+		if ev == "PermissionRequest" {
+			w, _ := json.Marshal(cmd + " --wait")
+			groups = `{"hooks": [{"timeout": 600, "command": ` + string(w) + `, "type": "command"}]}`
+		}
 		if ev == "Stop" {
 			groups += `, {"hooks": [{"type": "command", "command": "say done"}]}`
 		}
@@ -220,12 +225,96 @@ func TestInstallRepairsAStaleOrDoubledHook(t *testing.T) {
 		if err := json.Unmarshal([]byte(read(t, p)), &doc); err != nil {
 			t.Fatal(err)
 		}
-		if n := strings.Count(read(t, p), string(q)); n != len(Events) || strings.Contains(read(t, p), "matcher") {
+		w, _ := json.Marshal(cmd + " --wait")
+		after := read(t, p)
+		if n := strings.Count(after, string(q)) + strings.Count(after, string(w)); n != len(Events) || strings.Contains(after, "matcher") {
 			t.Fatalf("%s: %d Console hooks, want %d", name, n, len(Events))
 		}
 		res2, _ := Install(p, cmd)
 		if res2.Changed {
 			t.Fatalf("%s: second run changed again", name)
+		}
+	}
+}
+
+// handlers returns every hook handler of one event in the file at p, in order.
+func handlers(t *testing.T, p, event string) []map[string]any {
+	t.Helper()
+	var doc struct {
+		Hooks map[string][]struct {
+			Hooks []map[string]any `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal([]byte(read(t, p)), &doc); err != nil {
+		t.Fatal(err)
+	}
+	var out []map[string]any
+	for _, g := range doc.Hooks[event] {
+		out = append(out, g.Hooks...)
+	}
+	return out
+}
+
+func TestPermissionRequestWaitsAndTheRestDoNot(t *testing.T) {
+	p := write(t, "")
+	cmd := Command("/x y/console")
+	if _, err := Install(p, cmd); err != nil {
+		t.Fatal(err)
+	}
+	wait := handlers(t, p, "PermissionRequest")[0]
+	if wait["command"] != "'/x y/console' hook --wait" || wait["timeout"] != float64(600) {
+		t.Fatalf("PermissionRequest: %v", wait)
+	}
+	if _, ok := wait["async"]; ok {
+		t.Fatalf("PermissionRequest has an async key: %v", wait)
+	}
+	stop := handlers(t, p, "Stop")[0]
+	if stop["command"] != "'/x y/console' hook" || stop["async"] != true || stop["timeout"] != float64(5) {
+		t.Fatalf("Stop: %v", stop)
+	}
+	if res, err := Install(p, cmd); err != nil || res.Changed {
+		t.Fatalf("second run: %+v %v", res, err)
+	}
+}
+
+func TestInstallUpgradesAnAsyncPermissionHook(t *testing.T) {
+	cmd := Command(bin)
+	q, _ := json.Marshal(cmd)
+	p := write(t, `{"hooks": {"PermissionRequest": [`+
+		`{"hooks": [{"type": "command", "command": `+string(q)+`, "async": true, "timeout": 5}]}, `+
+		`{"matcher": "Bash", "hooks": [{"type": "command", "command": "say asking"}]}]}}`)
+	if res, err := Install(p, cmd); err != nil || !res.Changed {
+		t.Fatalf("%+v %v", res, err)
+	}
+	got, _ := json.Marshal(handlers(t, p, "PermissionRequest"))
+	want, _ := json.Marshal([]map[string]any{
+		{"type": "command", "command": "say asking"},
+		{"type": "command", "command": cmd + " --wait", "timeout": 600},
+	})
+	if string(got) != string(want) {
+		t.Fatalf("got %s\nwant %s", got, want)
+	}
+	if !strings.Contains(read(t, p), `"matcher": "Bash"`) {
+		t.Fatal("the owner's matcher was lost")
+	}
+	if n := len(backups(t, p)); n != 1 {
+		t.Fatalf("%d backups, want 1", n)
+	}
+}
+
+func TestUninstallRemovesTheWaitingHook(t *testing.T) {
+	cmd := Command(bin)
+	installed := write(t, "{}")
+	if _, err := Install(installed, cmd); err != nil {
+		t.Fatal(err)
+	}
+	older := write(t, `{"hooks": {"PermissionRequest": [{"hooks": [{"type": "command", "command": "'/old/console' hook --wait", "timeout": 600}]}]}}`)
+	for _, p := range []string{installed, older} {
+		if res, err := Uninstall(p, cmd); err != nil || !res.Changed {
+			t.Fatalf("%+v %v", res, err)
+		}
+		if s := read(t, p); strings.Contains(s, "/console' hook") {
+			t.Fatalf("a Console hook is left: %s", s)
 		}
 	}
 }

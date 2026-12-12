@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 	"github.com/darukristian16/mac-remote-dev/internal/testkit"
 )
 
@@ -31,7 +32,7 @@ func recorded(t *testing.T, name, home string) []byte {
 func runHook(t *testing.T, bin, socket, pane string, stdin []byte) {
 	t.Helper()
 	cmd := exec.Command(bin, "hook")
-	cmd.Env = append(os.Environ(), "CONSOLE_HOOK_SOCKET="+socket, "TMUX_PANE="+pane, "TMUX=")
+	cmd.Env = append(os.Environ(), "CONSOLE_HOOK_SOCKET="+socket, "TMUX_PANE="+pane, "TMUX=", "CLAUDE_CODE_SESSION_ATTENDED=1")
 	cmd.Stdin = bytes.NewReader(stdin)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
@@ -47,16 +48,59 @@ func runHook(t *testing.T, bin, socket, pane string, stdin []byte) {
 	}
 }
 
-func boardRow(t *testing.T, c *testkit.Console, id string) (row struct {
+// startWaitHook starts `console hook --wait` as Claude Code would, with attended as
+// CLAUDE_CODE_SESSION_ATTENDED. The function it returns waits a few seconds for the hook to exit,
+// checks it exited 0 with nothing on stderr, and gives its stdout.
+func startWaitHook(t *testing.T, bin, socket, attended string, stdin []byte) func() string {
+	t.Helper()
+	cmd := exec.Command(bin, "hook", "--wait")
+	cmd.Env = append(os.Environ(), "CONSOLE_HOOK_SOCKET="+socket, "TMUX_PANE=", "TMUX=", "CLAUDE_CODE_SESSION_ATTENDED="+attended)
+	cmd.Stdin = bytes.NewReader(stdin)
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var exit error
+	go func() { exit = cmd.Wait(); close(done) }()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
+	return func() string {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("console hook --wait did not exit")
+		}
+		if exit != nil || errOut.Len() != 0 {
+			t.Fatalf("console hook --wait: %v (stderr %q)", exit, errOut.String())
+		}
+		return out.String()
+	}
+}
+
+// waitForAsk polls the board until session id shows a prompt to answer.
+func waitForAsk(t *testing.T, c *testkit.Console, id string) sessions.Ask {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if x, ok := boardRow(t, c, id); ok && x.Ask != nil {
+			return *x.Ask
+		}
+	}
+	t.Fatal("the board never showed the prompt")
+	return sessions.Ask{}
+}
+
+type row struct {
 	ID, Project, Status, Mode, Detail string
 	Owned                             bool
-}, ok bool) {
+	Ask                               *sessions.Ask
+}
+
+func boardRow(t *testing.T, c *testkit.Console, id string) (none row, ok bool) {
 	t.Helper()
 	var l struct {
-		Sessions []struct {
-			ID, Project, Status, Mode, Detail string
-			Owned                             bool
-		} `json:"sessions"`
+		Sessions []row `json:"sessions"`
 	}
 	testkit.JSON(t, c.Get(t, testkit.Phone, "/api/sessions"), &l)
 	for _, x := range l.Sessions {
@@ -64,7 +108,7 @@ func boardRow(t *testing.T, c *testkit.Console, id string) (row struct {
 			return x, true
 		}
 	}
-	return row, false
+	return none, false
 }
 
 func TestHookEventsReachTheBoard(t *testing.T) {
@@ -124,4 +168,85 @@ func TestHookIsSilentWhateverHappens(t *testing.T) {
 	runHook(t, bin, c.HookSocket, "", nil)
 	off := filepath.Join(t.TempDir(), "off.sock")
 	runHook(t, bin, off, "", recorded(t, "04-permission.json", c.Home))
+}
+
+// permissionConsole is a Console with the Project the recorded permission prompt comes from.
+func permissionConsole(t *testing.T) *testkit.Console {
+	t.Helper()
+	c := testkit.Start(t, testkit.Options{})
+	must(t, os.MkdirAll(filepath.Join(c.Home, "dev", "projects", "alpha", ".git"), 0o755))
+	return c
+}
+
+// What `console hook --wait` prints is what runs a command: only the owner's own answer.
+func TestWaitHookPrintsTheOwnersDecision(t *testing.T) {
+	bin := testkit.ConsoleBinary(t)
+	for _, tc := range []struct {
+		decision sessions.Decision
+		stdout   string
+	}{
+		{sessions.Allow, `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}` + "\n"},
+		{sessions.Deny, `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied from the Console by the owner."}}}` + "\n"},
+	} {
+		t.Run(string(tc.decision), func(t *testing.T) {
+			c := permissionConsole(t)
+			wait := startWaitHook(t, bin, c.HookSocket, "1", recorded(t, "04-permission.json", c.Home))
+			ask := waitForAsk(t, c, hookSessionID)
+			if ask.Command != "touch made-by-claude.txt" || ask.Folder != "~/dev/projects/alpha" {
+				t.Fatalf("ask = %+v", ask)
+			}
+			must(t, c.Sessions.Answer(hookSessionID, ask.ID, tc.decision))
+			if got := wait(); got != tc.stdout {
+				t.Fatalf("printed %q, want %q", got, tc.stdout)
+			}
+		})
+	}
+}
+
+// A run nobody is watching, and a subagent's prompt, are reported and left to the terminal.
+func TestWaitHookDoesNotWait(t *testing.T) {
+	bin := testkit.ConsoleBinary(t)
+	for _, tc := range []struct{ name, attended, file string }{
+		{"attended unset", "", "04-permission.json"},
+		{"not attended", "0", "04-permission.json"},
+		{"subagent", "1", "10-permission-subagent.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := permissionConsole(t)
+			if got := startWaitHook(t, bin, c.HookSocket, tc.attended, recorded(t, tc.file, c.Home))(); got != "" {
+				t.Fatalf("printed %q", got)
+			}
+			x, ok := boardRow(t, c, hookSessionID)
+			if !ok || x.Status != "needs_you" || x.Ask != nil {
+				t.Fatalf("on the board: %v %+v", ok, x)
+			}
+		})
+	}
+}
+
+func TestWaitHookIsSilentWhenTheConsoleIsOff(t *testing.T) {
+	bin := testkit.ConsoleBinary(t)
+	c := permissionConsole(t)
+	off := filepath.Join(t.TempDir(), "off.sock")
+	for name, wait := range map[string]func() string{
+		"console off": startWaitHook(t, bin, off, "1", recorded(t, "04-permission.json", c.Home)),
+		"not JSON":    startWaitHook(t, bin, c.HookSocket, "1", []byte("not json")),
+		"no input":    startWaitHook(t, bin, c.HookSocket, "1", nil),
+		"no session":  startWaitHook(t, bin, c.HookSocket, "1", []byte(`{"hook_event_name":"PermissionRequest"}`)),
+	} {
+		if got := wait(); got != "" {
+			t.Fatalf("%s: printed %q", name, got)
+		}
+	}
+}
+
+func TestWaitHookIsSilentWhenTheConsoleStops(t *testing.T) {
+	bin := testkit.ConsoleBinary(t)
+	c := permissionConsole(t)
+	wait := startWaitHook(t, bin, c.HookSocket, "1", recorded(t, "04-permission.json", c.Home))
+	waitForAsk(t, c, hookSessionID)
+	c.StopSocket()
+	if got := wait(); got != "" {
+		t.Fatalf("printed %q", got)
+	}
 }

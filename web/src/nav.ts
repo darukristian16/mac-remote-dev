@@ -16,7 +16,8 @@ export type Screen =
   | { s: 'host' } | { s: 'licences' } | { s: 'licence'; id: string }
   | { s: 'project'; id: string } | { s: 'hidden' } | { s: 'session'; id: string } | { s: 'scrollback'; id: string };
 
-export type Sheet = { s: 'appearance' } | { s: 'addProject' } | { s: 'newSession'; path: string } | { s: 'endSession'; id: string };
+export type Sheet = { s: 'appearance' } | { s: 'addProject' } | { s: 'newSession'; path: string } | { s: 'endSession'; id: string }
+  | { s: 'allow'; id: string; ask: string };
 
 export interface NavState {
   tab: Tab;

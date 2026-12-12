@@ -48,6 +48,8 @@ type Session struct {
 	Mode    string    `json:"mode,omitempty"`
 	Detail  string    `json:"detail,omitempty"`
 	Changed time.Time `json:"changed"`
+	// Ask is the permission prompt the owner can answer from the board: the oldest one waiting.
+	Ask *Ask `json:"ask,omitempty"`
 }
 
 // Tmux session options that tag a Console session.
@@ -109,6 +111,11 @@ type Options struct {
 	// Uploads is the folder files sent from the page land in, one folder per session (UploadDir);
 	// each session starts with --add-dir on its own, so Claude reads them without asking. Empty: none.
 	Uploads string
+	// AskWait is how long a permission prompt is held for the owner's answer. Default 590s, a little
+	// less than the hook waits.
+	AskWait time.Duration
+	// Home is the owner's home folder, written "~" in a prompt's folder. Default os.UserHomeDir.
+	Home string
 }
 
 // Supervisor starts, ends and watches Claude sessions.
@@ -158,6 +165,12 @@ func New(o Options) *Supervisor {
 	}
 	if o.Boot == nil {
 		o.Boot = bootTime
+	}
+	if o.AskWait <= 0 {
+		o.AskWait = 590 * time.Second
+	}
+	if o.Home == "" {
+		o.Home, _ = os.UserHomeDir() // without one, folders are shown in full
 	}
 	s := &Supervisor{o: o, sessions: map[string]*Session{}, starting: map[string]bool{},
 		panes: map[string]string{}, tracks: map[string]*track{}, others: map[string]*other{}}
@@ -241,7 +254,10 @@ func (s *Supervisor) Sync(ctx context.Context) {
 		if _, ok := s.sessions[f.s.ID]; !ok {
 			x := f.s
 			s.sessions[x.ID] = &x
-			delete(s.others, x.ID)
+			if o := s.others[x.ID]; o != nil {
+				releaseAll(o.t) // the row it waits on goes away
+				delete(s.others, x.ID)
+			}
 			s.changed = true
 		}
 	}
@@ -423,6 +439,9 @@ func (s *Supervisor) start(ctx context.Context, x Session, dir, args string, siz
 		s.socket = sock
 	}
 	ended := s.others[id] // a resumed session's Ended row, back if the resume fails
+	if ended != nil {
+		releaseAll(ended.t) // the row it waits on goes away
+	}
 	delete(s.others, id)
 	s.changed = true
 	changed := s.takeChanged()
@@ -504,6 +523,9 @@ func (s *Supervisor) drop(id string, failed bool) {
 	delete(s.sessions, id)
 	if ok {
 		if failed {
+			if t := s.tracks[id]; t != nil {
+				releaseAll(t)
+			}
 			delete(s.tracks, id)
 			delete(s.panes, id)
 		} else {

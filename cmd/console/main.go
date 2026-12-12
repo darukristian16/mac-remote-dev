@@ -10,7 +10,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -117,7 +119,8 @@ func main() {
 		*uploads = defaultUploads(cfg.Projects.Home())
 	}
 	cfg.Sessions = sessions.New(sessions.Options{Programs: progs, OnChange: func() { cfg.Hub.Notify("sessions") },
-		ProjectOf: cfg.Projects.Of, Board: filepath.Join(filepath.Dir(confFile), "sessions.json"), Uploads: *uploads})
+		ProjectOf: cfg.Projects.Of, Board: filepath.Join(filepath.Dir(confFile), "sessions.json"), Uploads: *uploads,
+		Home: cfg.Projects.Home()})
 	go cfg.Sessions.Run(ctx)
 	cfg.Transcripts = transcripts.New(filepath.Join(cfg.Projects.Home(), ".claude", "projects"))
 
@@ -207,12 +210,18 @@ func defaultHookSocket() string {
 }
 
 // runHook is `console hook`, run by Claude Code for every hook event: it forwards the event with
-// $TMUX_PANE and $TMUX to the Console. It prints nothing and exits 0 in every case: output from a
-// PermissionRequest hook can be read as a decision, and a Console that is off must not disturb Claude.
+// $TMUX_PANE and $TMUX to the Console, prints nothing and exits 0. A Console that is off must not
+// disturb Claude.
+//
+// `console hook --wait` is the PermissionRequest hook, whose output Claude Code reads as a decision.
+// For a prompt of the main session in an attended run, it waits for the owner's answer on the board
+// and prints that; with no answer, for whatever reason, it prints nothing and the terminal goes on
+// asking. Any other event it forwards as `console hook` does. It exits 0 in every case too.
 func runHook(args []string) int {
 	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	sock := fs.String("socket", "", "the Console's hook socket")
+	wait := fs.Bool("wait", false, "wait for the owner's answer to a permission prompt")
 	_ = fs.Parse(args)
 	if *sock == "" {
 		*sock = os.Getenv("CONSOLE_HOOK_SOCKET")
@@ -220,8 +229,50 @@ func runHook(args []string) int {
 	if *sock == "" {
 		*sock = defaultHookSocket()
 	}
-	_ = local.Send(*sock, os.Getenv("TMUX_PANE"), os.Getenv("TMUX"), os.Stdin, time.Second)
+	pane, tmux := os.Getenv("TMUX_PANE"), os.Getenv("TMUX")
+	var in io.Reader = os.Stdin
+	if *wait {
+		b, err := io.ReadAll(io.LimitReader(os.Stdin, local.MaxEvent+1))
+		if err != nil {
+			return 0
+		}
+		// Nobody is at the terminal of an unattended run, and a subagent's prompt does not show there
+		// while its hook runs: neither is held.
+		if os.Getenv("CLAUDE_CODE_SESSION_ATTENDED") == "1" && len(b) <= local.MaxEvent && isMainPrompt(b) {
+			if d, err := local.Ask(*sock, pane, tmux, b, hookWait); err == nil {
+				printDecision(d)
+			}
+			return 0
+		}
+		in = bytes.NewReader(b)
+	}
+	_ = local.Send(*sock, pane, tmux, in, time.Second)
 	return 0
+}
+
+// hookWait is how long `console hook --wait` waits: longer than the Console holds a prompt (590s),
+// shorter than the timeout Claude Code gives the hook (600s).
+const hookWait = 595 * time.Second
+
+// isMainPrompt reports whether event is a permission prompt of the main session, not a subagent's.
+func isMainPrompt(event []byte) bool {
+	var ev sessions.HookEvent
+	return json.Unmarshal(event, &ev) == nil && ev.Event == "PermissionRequest" && ev.AgentID == ""
+}
+
+// printDecision tells Claude Code the owner's answer. For anything but allow or deny it prints
+// nothing.
+func printDecision(d sessions.Decision) {
+	var decision string
+	switch d {
+	case sessions.Allow:
+		decision = `{"behavior":"allow"}`
+	case sessions.Deny:
+		decision = `{"behavior":"deny","message":"Denied from the Console by the owner."}`
+	default:
+		return
+	}
+	fmt.Printf(`{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":%s}}`+"\n", decision)
 }
 
 // defaultUploads is where files sent from the page land, one folder per session: in Caches, so

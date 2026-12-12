@@ -21,6 +21,7 @@ import { closeSheet, openSheet, push } from './nav';
 import { loadProjects, projectList, type Project } from './projects';
 import { Store, useStore } from './store';
 import { lastTermSize } from './termsize';
+import { AskBlock, useAnswer, type Ask } from './ask';
 import { cells, pieces } from './cellwidth';
 
 export type SessionStatus = 'working' | 'needs_you' | 'done' | 'failed' | 'ended';
@@ -37,12 +38,39 @@ export interface Session {
   /** What it is doing, waits on, or last said: one line. */
   detail?: string;
   changed: string;
+  /** The command it waits to run, while the owner can answer from here. */
+  ask?: Ask;
 }
 interface SessionList { sessions: Session[]; session?: Session }
 
 /** The last list the Host sent; kept while the Host is unreachable. */
 export const sessionList = new Store<Session[] | null>(null);
 const loadError = new Store<string>('');
+
+/** Newest first: the order of the rows in a group of the board. */
+const newest = (a: Session, b: Session) => Date.parse(b.changed) - Date.parse(a.changed);
+
+/**
+ * Counts the times answer buttons may have moved under the thumb: a running session came or went,
+ * the rows under Needs you changed or changed places, or the unreachable banner left when the Host
+ * came back. Subscribed here, before any screen, so the render that moves a button is also the one
+ * that disables it.
+ */
+export const layoutMoved = new Store(0);
+const moved = () => layoutMoved.update((n) => n + 1);
+let rows = '';
+sessionList.subscribe((list) => {
+  const live = (list ?? []).filter(running);
+  const needs = live.filter((x) => x.status === 'needs_you').sort(newest);
+  // Every running row, in the order a Project's screen lists them; then Needs you in the board's.
+  const now = [live.map((x) => x.id), needs.map((x) => `${x.id} ${x.ask?.id ?? ''}`)].join(';');
+  if (now !== rows) { rows = now; moved(); }
+});
+let was = link.value;
+link.subscribe((l) => {
+  if (l === 'online' && was !== 'online') moved();
+  was = l;
+});
 
 async function loadSessions() {
   try {
@@ -62,7 +90,7 @@ export function useSessions(): Session[] | null {
   return list;
 }
 
-function reasonOf(e: unknown): string {
+export function reasonOf(e: unknown): string {
   return e instanceof ApiError || e instanceof Error ? e.message : String(e);
 }
 
@@ -110,12 +138,15 @@ function useMinuteTick() {
 /**
  * One session: its title, Session status with mode and age, and what it is doing or last said. A
  * running session the Console started opens its Terminal screen and can be ended; others only show.
+ * While it waits to run a command, the command shows under it with Deny and Allow.
  */
 function SessionRow({ x, title }: { x: Session; title: string }) {
   const online = useHostReachable();
   // An ended session of a Project (listed or hidden) can be resumed.
   const resumable = x.status === 'ended' && !!projectOf(x);
   const r = useResume(x.project, x.id);
+  const answer = useAnswer(x.id);
+  const waits = x.ask ? { ...x, ask: x.ask } : undefined;
   // Inside a button (a row that opens) the text is phrasing content; otherwise a div, as on Hidden projects.
   const Text = opens(x) ? 'span' : 'div';
   const st = STATUS[x.status] ?? STATUS.done;
@@ -130,7 +161,9 @@ function SessionRow({ x, title }: { x: Session; title: string }) {
       <Text class="row-text">
         <span class="row-title ellip">{title}</span>
         <span class="row-meta"><StatusLabel status={st.shape} word={meta ? `${st.word} · ${meta}` : st.word} pulse={pulse} key={x.status} /></span>
-        {x.detail && <span class="row-meta ellip">{x.detail}</span>}
+        {/* While the command shows below, Claude's one-line description of it does not. */}
+        {x.detail && !x.ask && <span class="row-meta ellip">{x.detail}</span>}
+        {x.status === 'needs_you' && !x.owned && !x.ask && <span class="row-meta">Answer in the terminal on the Host.</span>}
         {r.err && <FieldError reason={r.err} />}
       </Text>
     </>
@@ -149,6 +182,9 @@ function SessionRow({ x, title }: { x: Session; title: string }) {
         </span>
       )}
       {resumable && <span class="row-trail"><ResumeButton r={r} title={title} online={online} /></span>}
+      {/* Not in the row's text, which is a button on a row that opens. */}
+      {answer.err && (!x.ask || x.ask.id === answer.ask) && <div class="ask-err"><FieldError reason={answer.err} /></div>}
+      {waits && <AskBlock x={waits} title={title} answer={answer} />}
     </div>
   );
 }
@@ -290,7 +326,6 @@ export function SessionsBoard() {
       </Page>
     );
   }
-  const newest = (a: Session, b: Session) => Date.parse(b.changed) - Date.parse(a.changed);
   return (
     <Page bar={bar}>
       {GROUPS.map((g) => {

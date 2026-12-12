@@ -5,6 +5,7 @@ import './ui/ui.css';
 import { Shell } from './ui/Shell';
 import { AppearanceSheet, renderScreen, screenKey } from './screens';
 import { AddProjectSheet } from './projects';
+import { AllowSheet } from './ask';
 import { EndSessionSheet, NewSessionSheet, sessionList, useSessions } from './sessions';
 import { current, nav, startNav, type Sheet } from './nav';
 import { connect } from './api';
@@ -36,7 +37,8 @@ function App() {
   const sheet = ls?.s === 'appearance' ? <AppearanceSheet open={!!n.sheet} />
     : ls?.s === 'addProject' ? <AddProjectSheet open={!!n.sheet} />
     : ls?.s === 'newSession' ? <NewSessionSheet open={!!n.sheet} path={ls.path} />
-    : ls?.s === 'endSession' ? <EndSessionSheet open={!!n.sheet} id={ls.id} /> : null;
+    : ls?.s === 'endSession' ? <EndSessionSheet open={!!n.sheet} id={ls.id} />
+    : ls?.s === 'allow' ? <AllowSheet open={!!n.sheet} id={ls.id} ask={ls.ask} /> : null;
 
   return (
     <Shell tab={n.tab} screenKey={key} dir={n.dir} sheet={sheet} badges={{ sessions: needs }}>

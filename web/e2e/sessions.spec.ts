@@ -1,6 +1,6 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { startConsole, cleanup, type RunningConsole } from './console';
 
@@ -28,9 +28,14 @@ done
   mkdirSync(join(c.home, 'dev/projects/app/.git'), { recursive: true });
 });
 test.afterEach(async () => {
+  // A hook still waiting for an answer is this test's own to stop.
+  for (const p of waiting.splice(0)) if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL');
   try { execFileSync(join(c.fakes, 'tmux'), ['kill-server'], { stdio: 'ignore' }); } catch { /* none left */ }
   await c.stop(); cleanup(c);
 });
+
+/** The `console hook --wait` processes the current test started. */
+const waiting: ChildProcess[] = [];
 
 const tab = (page: Page, name: string) => page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name });
 
@@ -536,14 +541,36 @@ test('no emoji paints over the character after it, in Scrollback or in the termi
 const BIN = resolve(import.meta.dirname, '../../bin/console');
 const HOOKS = resolve(import.meta.dirname, '../../internal/sessions/testdata/hooks');
 
-/** Runs `console hook` as Claude Code would, with a recorded event for session `id` in Project `project`. */
-function hook(id: string, file: string, project = 'app') {
-  const ev = readFileSync(join(HOOKS, file), 'utf8')
-    .replaceAll('{{home}}/dev/projects/alpha', join(c.home, 'dev/projects', project))
-    .replaceAll('{{home}}', c.home)
+/** A recorded event, for session `id` in Project `project`. Paths are resolved, as Claude Code reports them. */
+function event(id: string, file: string, project = 'app') {
+  const home = realpathSync(c.home);
+  return readFileSync(join(HOOKS, file), 'utf8')
+    .replaceAll('{{home}}/dev/projects/alpha', join(home, 'dev/projects', project))
+    .replaceAll('{{home}}', home)
     .replaceAll('5b0c2a8e-1f3d-4c6e-9a7b-2d4e6f8a0b1c', id);
-  const out = execFileSync(BIN, ['hook'], { input: ev, env: { ...process.env, CONSOLE_HOOK_SOCKET: join(dirname(c.config), 'console.sock') } });
+}
+
+/** The environment of a hook that reports to this test's Console, never the owner's. */
+const hookEnv = () => ({ ...process.env, CONSOLE_HOOK_SOCKET: join(dirname(c.config), 'console.sock') });
+
+/** Runs `console hook` as Claude Code would, with a recorded event. */
+function hook(id: string, file: string, project = 'app') {
+  const out = execFileSync(BIN, ['hook'], { input: event(id, file, project), env: hookEnv() });
   expect(out.toString()).toBe('');
+}
+
+/**
+ * Starts `console hook --wait` as Claude Code does at a permission prompt in a terminal. `out` is what
+ * it prints, once it exits.
+ */
+function waitHook(id: string, input = event(id, '04-permission.json')) {
+  const proc = spawn(BIN, ['hook', '--wait'], { env: { ...hookEnv(), CLAUDE_CODE_SESSION_ATTENDED: '1' }, stdio: ['pipe', 'pipe', 'ignore'] });
+  waiting.push(proc);
+  let text = '';
+  proc.stdout!.on('data', (b: Buffer) => { text += b.toString(); });
+  const out = new Promise<string>((done) => proc.on('close', () => done(text)));
+  proc.stdin!.end(input);
+  return { proc, out };
 }
 
 test('the Sessions board groups every session by status, Needs you first', async ({ page }) => {
@@ -589,6 +616,375 @@ test('the Sessions board groups every session by status, Needs you first', async
   await expect(heads).toHaveText(['Working', 'Done', 'Ended']);
   await page.locator('main .section', { hasText: 'Done' }).getByRole('button', { name: /^app/ }).click();
   await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+});
+
+// ---- Allow or Deny a waiting command from the board -------------------------------------------
+
+const ASKING = '33333333-3333-4333-8333-333333333333';
+const GONE = 'That prompt was already answered or timed out.';
+const IN_TERMINAL = 'Answer in the terminal on the Host.';
+const section = (page: Page, title: string) => page.locator('main .section', { has: page.getByRole('heading', { name: title, exact: true }) });
+
+/** The Sessions board with one session, started outside the Console, working. */
+async function board(page: Page) {
+  await page.goto(c.url);
+  await tab(page, 'Sessions').click();
+  hook(ASKING, '02-prompt.json');
+  await expect(section(page, 'Working').locator('.row')).toHaveCount(1);
+}
+
+test('Deny answers a waiting session from the board', async ({ page }) => {
+  await board(page);
+  const asked = waitHook(ASKING);
+  const row = section(page, 'Needs you').locator('.row');
+  await expect(row).toContainText('Asks to run in ~/dev/projects/app:');
+  await expect(row.locator('pre')).toHaveText('touch made-by-claude.txt');
+  // Right-to-left letters cannot reorder what the owner reads before approving.
+  await expect(row.locator('pre')).toHaveCSS('direction', 'ltr');
+  await expect(row.locator('pre')).toHaveCSS('unicode-bidi', 'bidi-override');
+  // Claude's description is not shown in the command's place, and the buttons are the answer.
+  await expect(row).not.toContainText('Create empty file');
+  await expect(row).not.toContainText(IN_TERMINAL);
+  await expect(row.getByRole('button', { name: /^Allow / })).toBeVisible();
+
+  await row.getByRole('button', { name: /^Deny / }).click();
+  expect(await asked.out).toContain('"deny"');
+  const working = section(page, 'Working').locator('.row');
+  await expect(working).toContainText('Sent Deny from the Console');
+  await expect(working.getByRole('button')).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('Allow asks first', async ({ page }) => {
+  await board(page);
+  const asked = waitHook(ASKING);
+  const row = section(page, 'Needs you').locator('.row');
+  const sheet = page.getByRole('dialog', { name: 'Allow this command?' });
+  await row.getByRole('button', { name: /^Allow / }).click();
+  await expect(sheet).toContainText('Asks to run in ~/dev/projects/app:');
+  await expect(sheet.locator('pre')).toHaveText('touch made-by-claude.txt');
+  await expect(sheet.locator('pre')).toHaveCSS('unicode-bidi', 'bidi-override');
+
+  // Closing it answers nothing.
+  await sheet.getByRole('button', { name: 'Close' }).click();
+  await expect(sheet).toBeHidden();
+  await expect(row.locator('pre')).toBeVisible();
+  expect(asked.proc.exitCode).toBeNull();
+
+  await row.getByRole('button', { name: /^Allow / }).click();
+  await sheet.getByRole('button', { name: 'Allow', exact: true }).click();
+  expect(await asked.out).toContain('"allow"');
+  await expect(sheet).toBeHidden();
+  await expect(section(page, 'Working').locator('.row')).toContainText('Sent Allow from the Console');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('the sheet never allows a different prompt', async ({ page }) => {
+  await board(page);
+  const first = waitHook(ASKING);
+  await section(page, 'Needs you').locator('.row').getByRole('button', { name: /^Allow / }).click();
+  const sheet = page.getByRole('dialog', { name: 'Allow this command?' });
+  const allow = sheet.getByRole('button', { name: 'Allow', exact: true });
+  await expect(allow).toBeEnabled();
+
+  hook(ASKING, '07-stop.json');
+  expect(await first.out).toBe('');
+  // The same command again: only the prompt's id tells the two apart.
+  const second = waitHook(ASKING);
+  await expect(section(page, 'Needs you').locator('.row pre')).toHaveText('touch made-by-claude.txt');
+
+  await expect(sheet.getByRole('alert')).toHaveText(GONE);
+  await expect(allow).toBeDisabled();
+  // It still shows the command it was opened for.
+  await expect(sheet.locator('pre')).toHaveText('touch made-by-claude.txt');
+  expect(second.proc.exitCode).toBeNull();
+});
+
+test('an answer to a prompt that is gone says why under the row, after the buttons are gone', async ({ page }) => {
+  await board(page);
+  const asked = waitHook(ASKING);
+  // The answer is held on its way, while the prompt is dropped.
+  let send = () => {};
+  const held = new Promise<void>((ok) => { send = ok; });
+  await page.route('**/api/sessions/answer', async (route) => { await held; await route.continue(); });
+  await section(page, 'Needs you').locator('.row').getByRole('button', { name: /^Deny / }).click();
+  // While it is on its way, neither button can be pressed again.
+  const row = section(page, 'Needs you').locator('.row');
+  await expect(row.getByRole('button', { name: /^Denying / })).toBeDisabled();
+  await expect(row.getByRole('button', { name: /^Allow / })).toBeDisabled();
+  hook(ASKING, '07-stop.json');
+  expect(await asked.out).toBe('');
+  const done = section(page, 'Done').locator('.row');
+  await expect(done).toHaveCount(1);
+  send();
+  await expect(done.getByRole('alert')).toHaveText(GONE);
+  await expect(done.locator('pre')).toHaveCount(0);
+});
+
+test('a command too long to show has no buttons', async ({ page }) => {
+  await board(page);
+  const ev = JSON.parse(event(ASKING, '04-permission.json'));
+  ev.tool_input.command = 'x'.repeat(601);
+  const asked = waitHook(ASKING, JSON.stringify(ev));
+  // Not held: the hook ends at once, with no decision.
+  expect(await asked.out).toBe('');
+  const row = section(page, 'Needs you').locator('.row');
+  await expect(row).toContainText(IN_TERMINAL);
+  await expect(row.getByRole('button')).toHaveCount(0);
+  await expect(row.locator('pre')).toHaveCount(0);
+});
+
+/** A permission prompt of session `id` for `command`. */
+function prompt(id: string, command: string) {
+  const ev = JSON.parse(event(id, '04-permission.json'));
+  ev.tool_input.command = command;
+  return JSON.stringify(ev);
+}
+
+/** How many lines tall the text of a command block is drawn. */
+const linesDrawn = (pre: Locator) => pre.evaluate((e) => {
+  const s = getComputedStyle(e);
+  return (e.clientHeight - parseFloat(s.paddingTop) - parseFloat(s.paddingBottom)) / parseFloat(s.lineHeight);
+});
+
+test('a long run of spaces in a command takes room, so it does not read as two commands', async ({ page }) => {
+  await board(page);
+  // Spaces that take no room at a line's end would show "rm -rf ./build" and "~" as two lines.
+  const command = `rm -rf ./build${' '.repeat(200)}~`;
+  waitHook(ASKING, prompt(ASKING, command));
+  const row = section(page, 'Needs you').locator('.row');
+  await expect(row.locator('pre')).toBeVisible();
+  expect(await row.locator('pre').textContent()).toBe(command);
+  expect(await linesDrawn(row.locator('pre'))).toBeGreaterThan(2.5);
+  // The folder is a path: monospace, its spaces kept as they are.
+  const folder = row.getByText('~/dev/projects/app', { exact: true });
+  await expect(folder).toHaveCSS('font-family', /Mono/);
+  await expect(folder).toHaveCSS('white-space', 'break-spaces');
+  // And it wraps as the command does, or a space at a break would not show.
+  await expect(folder).toHaveCSS('line-break', 'anywhere');
+  await expect(folder).toHaveCSS('word-break', 'break-all');
+  await row.getByRole('button', { name: /^Allow / }).click();
+  expect(await linesDrawn(page.getByRole('dialog').locator('pre'))).toBeGreaterThan(2.5);
+});
+
+test('a wrapped line of a command looks different from a new line', async ({ page }) => {
+  await board(page);
+  const lines = [`echo ${'long '.repeat(20)}end`, '', '\techo tabbed', 'echo \u05d0\u05d1\u05d2', ''];
+  waitHook(ASKING, prompt(ASKING, lines.join('\n')));
+  const pre = section(page, 'Needs you').locator('.row pre');
+  await expect(pre).toBeVisible();
+  expect(await pre.textContent()).toBe(lines.join('\n'));
+  const drawn = await pre.evaluate((e) => {
+    /** The boxes of characters from..to of a line, one per line it is drawn on. */
+    const boxes = (line: Element, from: number, to: number) => {
+      const r = document.createRange();
+      r.setStart(line.firstChild!, from); r.setEnd(line.firstChild!, to);
+      return [...r.getClientRects()].filter((b) => b.width > 0).map((b) => ({ x: b.x, y: b.y }));
+    };
+    const all = [...e.children];
+    const lh = parseFloat(getComputedStyle(e).lineHeight);
+    return {
+      heights: all.map((l) => l.getBoundingClientRect().height / lh),
+      wrapped: boxes(all[0], 0, all[0].textContent!.length - 1),
+      gaps: all.slice(1).map((l, i) => l.getBoundingClientRect().top - all[i].getBoundingClientRect().bottom),
+      afterTab: boxes(all[2], 1, 2)[0].x,
+      hebrew: [5, 6, 7].map((i) => boxes(all[3], i, i + 1)[0].x),
+    };
+  });
+  // One block for each line of the command, the empty ones as tall as the others.
+  expect(drawn.heights).toHaveLength(lines.length);
+  expect(drawn.heights[0]).toBeGreaterThan(1.5);
+  for (const h of drawn.heights.slice(1)) expect(h).toBeCloseTo(1, 1);
+  // Where a line goes on, it hangs: only a new line of the command starts at the left edge.
+  const [first, second] = [drawn.wrapped[0], drawn.wrapped.find((b) => b.y > drawn.wrapped[0].y + 1)!];
+  expect(second.x).toBeGreaterThan(first.x + 5);
+  expect(drawn.afterTab).toBeGreaterThan(first.x + 5);
+  // A new line that starts with spaces or a tab is as far in as a wrapped one: the space above it tells them apart.
+  for (const gap of drawn.gaps) expect(gap).toBeGreaterThanOrEqual(4);
+  // Right-to-left letters are drawn in the order they are stored.
+  expect(drawn.hebrew).toEqual([...drawn.hebrew].sort((a, b) => a - b));
+});
+
+test('a command wraps as in a terminal, so a space shows wherever the line breaks', async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 852 });
+  await board(page);
+  waitHook(ASKING);
+  const line = section(page, 'Needs you').locator('.row pre > span');
+  await expect(line).toBeVisible();
+  // The block's own line, filled with each pair after every length of lead-in, so the space falls on
+  // every column, the wrap point among them: where the visible characters land has to differ.
+  const alike = await line.evaluate((el, pairs) => {
+    const drawn = (text: string) => {
+      el.textContent = text;
+      const r = document.createRange(), at = el.getBoundingClientRect();
+      return [...text].map((ch, i) => {
+        if (ch === ' ') return '';
+        r.setStart(el.firstChild!, i); r.setEnd(el.firstChild!, i + 1);
+        const b = r.getBoundingClientRect();
+        return `${ch}${Math.round(b.x - at.x)},${Math.round(b.y - at.y)}`;
+      }).join('');
+    };
+    const out: string[] = [];
+    for (const [a, b] of pairs) {
+      for (let n = 0; n <= 80; n++) {
+        for (const lead of [`${'x'.repeat(n)} `, 'x'.repeat(n)]) {
+          if (drawn(lead + a) === drawn(lead + b)) out.push(`${lead.length}: ${b}`);
+        }
+      }
+    }
+    return out;
+  }, [['--message', '-- message'], ['./build-/home', './build- /home']]);
+  expect(alike).toEqual([]);
+});
+
+/** Stops the page's clock, so a button that is not live yet stays so until the test lets time pass. */
+const freeze = (page: Page) => page.clock.pauseAt(Date.now() + 200);
+
+test('a row that slides under the thumb is not live at once', async ({ page }) => {
+  await page.clock.install();
+  await board(page);
+  const other = '44444444-4444-4444-8444-444444444444';
+  waitHook(ASKING, prompt(ASKING, 'echo one'));
+  const rows = section(page, 'Needs you').locator('.row');
+  await expect(rows).toHaveCount(1);
+  waitHook(other, prompt(other, 'echo two'));
+  await expect(rows).toHaveCount(2);
+  const deny = (n: number) => rows.nth(n).getByRole('button', { name: /^Deny / });
+  await expect(deny(0)).toBeEnabled();
+  await expect(deny(1)).toBeEnabled();
+  const below = await rows.nth(1).locator('pre').textContent();
+
+  await freeze(page);
+  await deny(0).click();
+  // The other one is now where the first was.
+  await expect(rows).toHaveCount(1);
+  await expect(rows.locator('pre')).toHaveText(below!);
+  await expect(deny(0)).toBeDisabled();
+  await expect(rows.getByRole('button', { name: /^Allow / })).toBeDisabled();
+  await page.clock.runFor(300);
+  await expect(deny(0)).toBeDisabled();
+  await page.clock.resume();
+  await expect(deny(0)).toBeEnabled();
+});
+
+test('on a Project, a row that slides up when a working session above it ends is not live at once', async ({ page }) => {
+  await page.clock.install();
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  await page.getByRole('button', { name: /^app/ }).click();
+  // A Project lists its sessions in the order they started: the working one is above.
+  const above = '11111111-1111-4111-8111-111111111111';
+  hook(above, '02-prompt.json');
+  hook(ASKING, '02-prompt.json');
+  waitHook(ASKING);
+  const rows = section(page, 'Claude sessions').locator('.row');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText('Working');
+  const deny = rows.getByRole('button', { name: /^Deny / });
+  await expect(deny).toBeEnabled();
+
+  await freeze(page);
+  hook(above, '09-end.json');
+  // The list is read again in an effect, which waits for a frame.
+  await expect.poll(async () => { await page.clock.runFor(20); return rows.count(); }).toBe(1);
+  await expect(deny).toBeDisabled();
+  await page.clock.resume();
+  await expect(deny).toBeEnabled();
+});
+
+test('buttons that move when the Host comes back are not live at once', async ({ page }) => {
+  await page.clock.install();
+  await board(page);
+  waitHook(ASKING);
+  const row = section(page, 'Needs you').locator('.row');
+  const deny = row.getByRole('button', { name: /^Deny / });
+  await expect(deny).toBeEnabled();
+
+  // The answer finds no Host: the banner shows, and leaves with the stream's next ping.
+  await page.route('**/api/sessions/answer', (route) => route.fulfill({ status: 503 }));
+  await freeze(page);
+  await deny.click();
+  await expect(row.getByRole('alert')).toHaveText("Can't reach the Host.");
+  await expect(page.getByText('Host unreachable')).toBeHidden();
+  await expect(deny).toBeDisabled();
+  await page.clock.resume();
+  await expect(deny).toBeEnabled();
+});
+
+test('the sheet\'s Allow is not live as it opens, so a double tap does not allow', async ({ page }) => {
+  await page.clock.install();
+  await board(page);
+  const asked = waitHook(ASKING);
+  const open = section(page, 'Needs you').locator('.row').getByRole('button', { name: /^Allow / });
+  await expect(open).toBeEnabled();
+  const sheet = page.getByRole('dialog', { name: 'Allow this command?' });
+  const allow = sheet.getByRole('button', { name: 'Allow', exact: true });
+
+  await freeze(page);
+  await open.click();
+  await expect(allow).toBeDisabled();
+  await page.clock.resume();
+  await expect(allow).toBeEnabled();
+
+  // Opened again, it waits again.
+  await sheet.getByRole('button', { name: 'Close' }).click();
+  await expect(sheet).toBeHidden();
+  await freeze(page);
+  await open.click();
+  await page.clock.runFor(100); // the sheet comes back in an effect, which waits for a frame
+  await expect(allow).toBeDisabled();
+  await page.clock.resume();
+  await expect(allow).toBeEnabled();
+  expect(asked.proc.exitCode).toBeNull();
+});
+
+test('on a row that opens a Terminal screen, the reason an answer was refused is not inside its button', async ({ page }) => {
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  await page.getByRole('button', { name: /^app/ }).click();
+  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('dialog', { name: 'New Claude session' }).getByRole('button', { name: 'Start' }).click();
+  await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+  const { sessions } = await (await page.request.get(`${c.url}/api/sessions`)).json();
+  await tab(page, 'Sessions').click();
+  waitHook(sessions[0].id);
+  const row = section(page, 'Needs you').locator('.row');
+  await page.route('**/api/sessions/answer', (route) => route.fulfill({ status: 409, json: { error: GONE } }));
+  await row.getByRole('button', { name: /^Deny / }).click();
+
+  const reason = row.getByRole('alert');
+  await expect(reason).toHaveText(GONE);
+  await expect(row.locator('button [role="alert"]')).toHaveCount(0);
+  // In line with the command.
+  expect((await reason.boundingBox())!.x).toBeCloseTo((await row.locator('pre').boundingBox())!.x, 0);
+  // A tap on it opens nothing.
+  await reason.click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions');
+});
+
+test('a refusal that arrives when another prompt waits is not kept', async ({ page }) => {
+  await board(page);
+  const first = waitHook(ASKING);
+  let send = () => {};
+  const held = new Promise<void>((ok) => { send = ok; });
+  await page.route('**/api/sessions/answer', async (route) => { await held; await route.continue(); });
+  const row = section(page, 'Needs you').locator('.row');
+  await row.getByRole('button', { name: /^Deny / }).click();
+  hook(ASKING, '07-stop.json');
+  expect(await first.out).toBe('');
+  await expect(section(page, 'Done').locator('.row')).toHaveCount(1);
+  waitHook(ASKING, prompt(ASKING, 'echo second'));
+  await expect(row.locator('pre')).toHaveText('echo second');
+  const refused = page.waitForResponse('**/api/sessions/answer');
+  send();
+  expect((await refused).status()).toBe(409);
+  await expect(row.getByRole('button', { name: /^Deny / })).toBeEnabled();
+
+  // The second prompt goes too: nothing about the first one's answer comes back.
+  hook(ASKING, '07-stop.json');
+  const done = section(page, 'Done').locator('.row');
+  await expect(done).toHaveCount(1);
+  await expect(done.getByRole('alert')).toHaveCount(0);
 });
 
 // ---- past sessions and Resume --------------------------------------------------------------------
