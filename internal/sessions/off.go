@@ -57,8 +57,6 @@ func (s *Supervisor) Shutdown(ctx context.Context) (err error) {
 		return errors.New("tmux could not be read, so the Claude sessions were not ended")
 	}
 	s.Sync(ctx)
-	// Views go; the sessions they show, started elsewhere, are not the Console's to end.
-	s.SweepViews(ctx)
 	var (
 		wg   sync.WaitGroup
 		mu   sync.Mutex
@@ -76,7 +74,13 @@ func (s *Supervisor) Shutdown(ctx context.Context) (err error) {
 		}()
 	}
 	wg.Wait()
-	return errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return err // the Console stays on: its views stay too
+	}
+	// Views go once the Console is off for sure; the sessions they show, started elsewhere, are not
+	// the Console's to end. Opens are refused meanwhile (s.off).
+	s.SweepViews(ctx)
+	return nil
 }
 
 // owned is the running sessions the Console started.

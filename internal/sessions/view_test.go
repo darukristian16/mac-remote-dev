@@ -1396,3 +1396,75 @@ func TestExitAfterClearClosesTheViewOpenedBeforeIt(t *testing.T) {
 		t.Fatal("the exit after /clear left the view open")
 	}
 }
+
+// Only Claude's own exit closes the view at once: an in-session /resume ends one session and goes on in
+// the pane, and a nested `claude -p` (run by Claude's Bash tool) has the same $TMUX_PANE and its own
+// session id. Those are left to the poll, which sees Claude still there.
+func TestViewStaysOnAResumeOrANestedClaudesEnd(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	s, _ := viewSupervisor(t)
+	quietWatcher(s)
+	hookFrom(t, s, sock, pane)
+	v, left, err := s.OpenView(context.Background(), fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const nested = "7a7a7a7a-0000-4000-8000-000000000003"
+	nestedStart := strings.ReplaceAll(string(fixture(t, "01-startup.json", "/Users/owner")), fixtureID, nested)
+	if err := s.Hook(pane, sock+",1,0", []byte(nestedStart)); err != nil {
+		t.Fatal(err)
+	}
+	endFrom(t, s, sock, pane, nested, "other")             // claude -p ending
+	endFrom(t, s, sock, pane, nested, "prompt_input_exit") // whatever it says
+	endFrom(t, s, sock, pane, fixtureID, "resume")         // /resume inside the running claude
+	if isClosed(left) || !hasSession(run, v.Name) {
+		t.Fatal("an end that is not Claude's exit closed the view")
+	}
+	endFrom(t, s, sock, pane, fixtureID, "logout")
+	if !isClosed(left) || hasSession(run, v.Name) {
+		t.Fatal("Claude's logout did not close the view at once")
+	}
+}
+
+// failKills makes the Console's tmux refuse to kill its own sessions (cs-…), so End fails.
+func failKills(t *testing.T, s *Supervisor) {
+	t.Helper()
+	w := s.o.Programs[hostprog.Tmux]
+	b, err := os.ReadFile(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := "#!/bin/sh\ncase \"$*\" in *\"kill-session -t =cs-\"*) echo 'kill refused' >&2; exit 1;; esac\n"
+	if err := os.WriteFile(w, []byte(strings.Replace(string(b), "#!/bin/sh\n", guard, 1)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A Console off that fails leaves the Console on: an outside screen keeps its view and is not told the
+// Console turned off.
+func TestAFailedConsoleOffLeavesTheViews(t *testing.T) {
+	sock, run := newServer(t)
+	pane := ownerSession(run, "sleep 600")
+	s, own := viewSupervisor(t)
+	s.o.EndWait = 100 * time.Millisecond
+	hookFrom(t, s, sock, pane)
+	// A session the Console started, whose end tmux refuses.
+	own("new-session", "-d", "-s", "cs-0f0f0f0f", "sleep 600", ";",
+		"set-option", "-t", "=cs-0f0f0f0f:", "@console-session", "0f0f0f0f-0000-4000-8000-000000000004")
+	s.Sync(context.Background())
+	failKills(t, s)
+	v, left, err := s.OpenView(context.Background(), fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Shutdown(context.Background()); err == nil {
+		t.Fatal("Console off succeeded although a session would not end")
+	}
+	if isClosed(left) || !hasSession(run, v.Name) {
+		t.Fatal("a failed Console off closed the view")
+	}
+	if _, _, err := s.OpenView(context.Background(), fixtureID); err != nil {
+		t.Fatalf("the Console stayed on but refuses: %v", err)
+	}
+}

@@ -355,3 +355,51 @@ func TestConsoleOffClosesAnOutsideTerminalAsTurnedOff(t *testing.T) {
 		t.Fatal("Console off ended the owner's session")
 	}
 }
+
+// The owner moves Claude's window (move-window): tmux removes the view (its hook), but Claude runs on.
+// The terminal closes for the page to try again, and the next open works on the moved window.
+func TestTerminalComesBackAfterClaudesWindowMoves(t *testing.T) {
+	c, _, run, _ := outsideConsole(t)
+	run("new-window", "-d", "-t", "=odoo-dev:", "-n", "other", "sleep 600")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ws := openTerminal(t, ctx, c, hookSessionID)
+	run("move-window", "-s", "=odoo-dev:claude", "-t", "=odoo-dev:7")
+	if ce := closeOf(t, ctx, ws); ce.Code != websocket.StatusTryAgainLater || ce.Reason != "Claude's window moved" {
+		t.Fatalf("closed with %d %q", ce.Code, ce.Reason)
+	}
+	again := openTerminal(t, ctx, c, hookSessionID)
+	must(t, again.Write(ctx, websocket.MessageBinary, []byte("moved\r")))
+	readUntil(t, ctx, again, "MOVED")
+}
+
+// The owner joins Claude's pane to another window: the terminal closes for the page to try again with
+// the board's reason, and opening is refused while it is shared.
+func TestTerminalSaysSharedAfterClaudesPaneJoinsAnotherWindow(t *testing.T) {
+	c, _, run, pane := outsideConsole(t)
+	run("new-window", "-d", "-t", "=odoo-dev:", "-n", "other", "sleep 600")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ws := openTerminal(t, ctx, c, hookSessionID)
+	run("join-pane", "-d", "-s", pane, "-t", "=odoo-dev:other")
+	if ce := closeOf(t, ctx, ws); ce.Code != websocket.StatusTryAgainLater || ce.Reason != "Claude shares its window with other panes" {
+		t.Fatalf("closed with %d %q", ce.Code, ce.Reason)
+	}
+	_, res, err := dial(t, c, hookSessionID, testkit.Phone, "")
+	if err == nil || res == nil || res.StatusCode != 409 {
+		t.Fatalf("err %v, res %v, want 409 while shared", err, res)
+	}
+}
+
+// Claude's window closing because Claude went with it still says the session ended.
+func TestTerminalSaysEndedWhenClaudesWindowCloses(t *testing.T) {
+	c, _, run, _ := outsideConsole(t)
+	run("new-window", "-d", "-t", "=odoo-dev:", "-n", "other", "sleep 600")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ws := openTerminal(t, ctx, c, hookSessionID)
+	run("kill-window", "-t", "=odoo-dev:claude")
+	if ce := closeOf(t, ctx, ws); ce.Code != 4000 {
+		t.Fatalf("closed with %d %q, want 4000", ce.Code, ce.Reason)
+	}
+}

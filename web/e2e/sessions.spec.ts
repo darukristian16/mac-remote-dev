@@ -1377,6 +1377,23 @@ test.describe('outside sessions', () => {
     await send(page, 'back again');
     expect(await sawEnded(page)).toBe(false);
   });
+
+  test('When the owner moves Claude\'s window, the screen comes back on it', async ({ page }) => {
+    const { run } = await openOutside(page);
+    await watchForEnded(page);
+    run('move-window', '-s', '=odoo-dev:claude', '-t', '=odoo-dev:7');
+    await send(page, 'after the move');
+    expect(await sawEnded(page)).toBe(false);
+  });
+
+  test('When the owner joins Claude\'s pane to another window, the screen says it is shared', async ({ page }) => {
+    const { run, at } = await openOutside(page);
+    await watchForEnded(page);
+    run('join-pane', '-d', '-s', at.pane, '-t', '=odoo-dev:shell');
+    await expect(page.getByText('Lost the connection to this session (Claude shares its window with other panes). Reconnecting…')).toBeVisible();
+    await expect(page.locator('.term-fill')).toBeHidden();
+    expect(await sawEnded(page)).toBe(false);
+  });
 });
 
 /** Turns the Console off as the Menu bar item does, over its Host-only local endpoint. */

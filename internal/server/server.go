@@ -630,7 +630,21 @@ func (s *srv) sessionTerminal(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		s.cfg.Sessions.CloseView(ctx, v)
 	}()
-	terminal.Attach(w, r, tmux, v.Server, v.Name, left, func() terminal.End { return viewEnd(v.Ended()) })
+	terminal.Attach(w, r, tmux, v.Server, v.Name, left, func() terminal.End {
+		select {
+		case <-left:
+			return viewEnd(v.Ended())
+		default:
+		}
+		// tmux ended the attach without the Console closing the view: its hook removed it as Claude's
+		// window closed, moved or joined another, or someone killed it. Claude's pane says which.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		defer cancel()
+		if here, why := s.cfg.Sessions.ViewWent(ctx, v); here {
+			return terminal.End{Code: websocket.StatusTryAgainLater, Reason: why}
+		}
+		return terminal.End{Code: terminal.Ended, Reason: "session ended"}
+	})
 }
 
 // viewEnd is how a terminal on a view closes once the view was closed under it. Claude gone is a

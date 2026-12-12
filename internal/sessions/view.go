@@ -45,6 +45,7 @@ const (
 	whyTaken    = "Another session's view has this name"
 	whyTurnsOff = "The Console is turning off."
 	whyNotView  = "A tmux session of the owner's has this view's name"
+	whyMoved    = "Claude's window moved"
 )
 
 // tagView is the session option that tags a view as the Console's. Only a tagged session is ever
@@ -90,6 +91,7 @@ type viewUse struct {
 	v        View
 	key      string
 	t        *track
+	row      string // the id of the row it was opened on
 	srv      string // the track's server, as inspect takes it
 	pane     string
 	users    int           // OpenView calls not yet closed
@@ -107,8 +109,8 @@ type viewUse struct {
 type ViewEnd int
 
 const (
-	// ClaudeLeft: its pane is gone, dead or back at a shell, Claude's session ended other than by
-	// /clear, or the session moved to another pane.
+	// ClaudeLeft: its pane is gone, dead or back at a shell, the view's session sent its exit
+	// (claudeExited), or the session moved to another pane.
 	ClaudeLeft ViewEnd = iota
 	// NotClaudeOnly: the view showed more than Claude's pane: its window has another pane, or another
 	// pane is its active one (the owner split Claude's window, selected another pane of it, or swapped
@@ -157,8 +159,8 @@ func (u *viewUse) leave(why ViewEnd) {
 // OpenView opens a running session the Console did not start, by its row's id or Claude's id: it
 // checks the pane again, makes the view (or counts one more user of it) and returns it with a
 // channel that is closed when the view is closed under its users; View.Ended says why. That is when
-// Claude has left (the pane is gone, dead or back at a shell, or a SessionEnd other than /clear's
-// came from it), when the view shows more than Claude's pane, or when the Console turns off.
+// Claude has left (the pane is gone, dead or back at a shell, or the view's session sent its exit,
+// claudeExited), when the view shows more than Claude's pane, or when the Console turns off.
 // /clear's SessionEnd does not close it: /clear starts the next session in the same pane. Each
 // OpenView needs one CloseView. ctx bounds the open; once the contexts of all of a view's users have
 // ended, nobody watches it any more.
@@ -184,6 +186,7 @@ func (s *Supervisor) OpenView(ctx context.Context, id string) (View, <-chan stru
 	if why != "" {
 		return View{}, nil, refused(why)
 	}
+	rowID := row
 	if len(row) > 8 {
 		row = row[:8]
 	}
@@ -236,7 +239,7 @@ func (s *Supervisor) OpenView(ctx context.Context, id string) (View, <-chan stru
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if u == nil {
-		u = &viewUse{v: v, key: key, t: t, srv: server, pane: pane, left: make(chan struct{}), opens: map[*viewOpen]bool{}}
+		u = &viewUse{v: v, key: key, t: t, row: rowID, srv: server, pane: pane, left: make(chan struct{}), opens: map[*viewOpen]bool{}}
 		s.views[key] = u
 	}
 	u.users++
@@ -564,14 +567,52 @@ func (s *Supervisor) endViews(ctx context.Context, why ViewEnd, match func(u *vi
 	}
 }
 
-// claudeExited closes at once the views of the pane on server a SessionEnd came from, unless it was
-// /clear's (reason "clear"), which starts the next session in the same pane. Views are matched by
-// pane, not by row: after /clear the view was opened on the first row and the exit comes from the
-// next. The hooks are async and a killed claude sends none, so the watchers stay the backstop.
+// claudeExited closes at once the views a SessionEnd says Claude has exited: its reason is an exit
+// (prompt_input_exit, logout), it came from the view's pane on the view's server, and the session
+// that ended is the view's row or the row /clear led that one to (its next). Any other end is left
+// to the watchers, which see whether Claude is still in the pane: /clear and an in-session /resume go
+// on in the pane, and a nested `claude -p` (run by Claude's Bash tool) has the same $TMUX_PANE and
+// a session of its own. The hooks are async and a killed claude sends none, so the watchers stay the
+// backstop.
 func (s *Supervisor) claudeExited(ev HookEvent, server, pane string) {
-	if ev.Event != "SessionEnd" || ev.Reason == "clear" || pane == "" || !filepath.IsAbs(server) || strings.ContainsRune(server, 0) {
+	if ev.Event != "SessionEnd" || ev.Reason != "prompt_input_exit" && ev.Reason != "logout" ||
+		pane == "" || !filepath.IsAbs(server) || strings.ContainsRune(server, 0) {
 		return
 	}
 	server = filepath.Clean(server)
-	s.endViews(context.Background(), ClaudeLeft, func(u *viewUse) bool { return u.srv == server && u.pane == pane })
+	s.endViews(context.Background(), ClaudeLeft, func(u *viewUse) bool { // s.mu is held
+		if u.srv != server || u.pane != pane {
+			return false
+		}
+		if ev.SessionID == u.row {
+			return true
+		}
+		o := s.others[u.row]
+		return o != nil && o.t.next != "" && o.t.next == ev.SessionID
+	})
+}
+
+// ViewWent judges, for a view tmux removed under its users without the Console closing it (its window
+// was moved or joined to another, or it was killed), whether Claude is still in its pane, and if so
+// why it cannot open now ("Claude's window moved" if it can). The page tries again in that case.
+// Claude is taken to be there when tmux cannot be read: a new open judges again.
+func (s *Supervisor) ViewWent(ctx context.Context, v View) (claudeHere bool, why string) {
+	if v.open == nil {
+		return false, ""
+	}
+	u := v.open.u
+	if s.serverRefusal(u.srv) != "" {
+		return false, ""
+	}
+	f, ok := s.inspect(ctx, u.srv, u.pane)
+	switch {
+	case !ok:
+		return true, whyMoved
+	case f.left():
+		return false, ""
+	}
+	if why := s.refusal(u.srv, f); why != "" {
+		return true, why
+	}
+	return true, whyMoved
 }

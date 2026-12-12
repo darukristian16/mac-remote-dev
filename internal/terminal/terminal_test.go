@@ -142,3 +142,30 @@ func TestGoneClosesWithTheEndGiven(t *testing.T) {
 		}
 	})
 }
+
+// An attach that exits on its own (tmux removed the session) closes as end says: the caller judges
+// whether Claude is still there.
+func TestAnAttachThatExitsClosesWithTheEndGiven(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "tmux")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho attached\nsleep 0.3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	again := func() End { return End{Code: websocket.StatusTryAgainLater, Reason: "moved"} }
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Attach(w, r, fake, "", "name", make(chan struct{}), again)
+	}))
+	t.Cleanup(s.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(s.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	sizeAndWaitAttached(t, ctx, ws)
+	var ce websocket.CloseError
+	if _, err := closeStatus(ctx, ws); !errors.As(err, &ce) || ce.Code != websocket.StatusTryAgainLater || ce.Reason != "moved" {
+		t.Fatalf("closed with %v", err)
+	}
+}

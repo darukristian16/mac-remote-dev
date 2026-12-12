@@ -4,7 +4,7 @@
 // resizes the pseudo-terminal (and so the tmux client). The page sends its size first, and attach
 // starts at it: Claude redraws for every new width, and tmux keeps each old drawing in the pane's
 // history. When the tmux session ends, attach exits and the WebSocket closes with code 4000 (Ended);
-// when the caller's gone channel closes, it closes the way the caller's end says.
+// when the caller gives an end, it closes the way that says.
 package terminal
 
 import (
@@ -28,7 +28,7 @@ const (
 	Off websocket.StatusCode = 4001
 )
 
-// End is how Attach closes the WebSocket once its gone channel has closed.
+// End is how Attach closes the WebSocket.
 type End struct {
 	Code   websocket.StatusCode
 	Reason string
@@ -62,9 +62,9 @@ func size(m message) (*pty.Winsize, bool) {
 
 // Attach upgrades the request and attaches it to the tmux session named target, using the tmux at
 // tmuxPath, on the tmux server at the socket path server ("" is the Console's own, with no -S). When
-// gone closes (the view was closed under it), it stops attaching and closes the WebSocket as end says,
-// asked then; a nil end is Ended, and a nil gone never fires. An attach that exits after gone closed
-// is closed as end says too: whoever closed gone may have removed the tmux session since. The
+// gone closes (the view was closed under it), it stops attaching; then, or when attach exits on its
+// own, it closes the WebSocket as end says, asked then (the caller knows whether gone closed and can
+// judge why tmux ended the attach). A nil end is Ended, and a nil gone never fires. The
 // WebSocket accepts only the Console's own page: its Origin must be the request's Host (the library's
 // default check), so another site open in the Phone's browser cannot attach.
 func Attach(w http.ResponseWriter, r *http.Request, tmuxPath, server, target string, gone <-chan struct{}, end func() End) {
@@ -74,14 +74,10 @@ func Attach(w http.ResponseWriter, r *http.Request, tmuxPath, server, target str
 	}
 	defer c.CloseNow()
 	c.SetReadLimit(1 << 20)
-	// how is how to close now: as end says once gone has closed, else as a session that ended.
+	// how is how to close now.
 	how := func() End {
-		select {
-		case <-gone:
-			if end != nil {
-				return end()
-			}
-		default:
+		if end != nil {
+			return end()
 		}
 		return ended
 	}
