@@ -4,7 +4,7 @@
  */
 import { Bell, BellOff, Send } from 'lucide-preact';
 import { useEffect, useState } from 'preact/hooks';
-import { get, post } from './api';
+import { ApiError, get, post } from './api';
 import { openScreens } from './nav';
 import type { Session } from './sessions';
 import { Store, useStore } from './store';
@@ -44,37 +44,48 @@ async function subscribe(): Promise<void> {
   await post('/api/push/subscribe', { endpoint, p256dh: keys?.p256dh, auth: keys?.auth });
 }
 
+// One change at a time: a re-subscribe still under way would undo an Off.
+let last: Promise<unknown> = Promise.resolve();
+function inTurn<T>(act: () => Promise<T>): Promise<T> {
+  const next = last.then(act, act);
+  last = next.catch(() => {});
+  return next;
+}
+
 /** What this device does now. A subscription it has is sent again, so a Console that lost it gets it back. */
-async function refresh() {
+const refresh = () => inTurn(async () => {
   if (!supported) return notify.set('unsupported');
   if (Notification.permission === 'denied') return notify.set('blocked');
   const sub = await (await manager()).getSubscription();
   if (!sub || Notification.permission !== 'granted') return notify.set('off');
   notify.set('on');
   try { await subscribe(); } catch { /* the Console is away: the next start sends it */ }
-}
+});
 
 async function turnOn() {
   // Asked first, while the tap still counts.
   if ((await Notification.requestPermission()) !== 'granted') return refresh();
-  try {
-    await subscribe();
-    notify.set('on');
-  } catch (e) {
-    await (await (await manager()).getSubscription())?.unsubscribe();
-    notify.set('off');
-    throw e;
-  }
+  return inTurn(async () => {
+    try {
+      await subscribe();
+      notify.set('on');
+    } catch (e) {
+      await (await (await manager()).getSubscription())?.unsubscribe();
+      notify.set('off');
+      // The browser's own words for a refused subscription say little on their own.
+      throw e instanceof ApiError ? e : new Error(`This browser could not subscribe: ${(e as Error).message}`);
+    }
+  });
 }
 
-async function turnOff() {
+const turnOff = () => inTurn(async () => {
   const sub = await (await manager()).getSubscription();
   notify.set('off');
   if (!sub) return;
   await sub.unsubscribe();
   // If the Console does not hear this, the push service tells it at the next send.
   try { await post('/api/push/unsubscribe', { endpoint: sub.endpoint }); } catch { /* see above */ }
-}
+});
 
 async function sendTest() {
   const sub = await (await manager()).getSubscription();
@@ -88,7 +99,7 @@ async function openFrom(url: string) {
   let list: Session[] = [];
   try { list = (await get<{ sessions: Session[] }>('/api/sessions')).sessions; } catch { /* the Sessions tab, with the banner */ }
   const x = list.find((s) => s.id === id);
-  openScreens('sessions', x && (x.owned || x.openable) ? [{ s: 'session', id }] : []);
+  openScreens('sessions', x && x.status !== 'ended' && (x.owned || x.openable) ? [{ s: 'session', id }] : []);
 }
 
 /** Called once, after the page's navigation has started. */
@@ -109,7 +120,7 @@ export function startNotify() {
 export function NotificationsSheet({ open }: { open: boolean }) {
   const state = useStore(notify);
   const online = useHostReachable();
-  const [busy, setBusy] = useState<'switch' | 'test' | null>(null);
+  const [busy, setBusy] = useState<'off' | 'on' | 'test' | null>(null);
   const [err, setErr] = useState('');
   const [sent, setSent] = useState(false);
   const reset = () => { setErr(''); setSent(false); };
@@ -117,7 +128,7 @@ export function NotificationsSheet({ open }: { open: boolean }) {
   // The permission may have changed in the Phone's settings since the page loaded.
   useEffect(() => { if (open && supported) void refresh(); }, [open]);
 
-  const run = async (what: 'switch' | 'test', act: () => Promise<unknown>) => {
+  const run = async (what: 'off' | 'on' | 'test', act: () => Promise<unknown>) => {
     reset();
     setBusy(what);
     try {
@@ -136,14 +147,14 @@ export function NotificationsSheet({ open }: { open: boolean }) {
         : state === 'blocked' ? <p class="meta">Notifications are blocked for the Console. Allow them in Chrome's site settings or in the Phone's settings for the Console app, then open this again.</p>
         : <>
           <div class="seg" role="group" aria-label="Notifications">
-            <button type="button" aria-pressed={state === 'off'} disabled={!online || !!busy} onClick={() => void run('switch', turnOff)}>
-              <Icon of={BellOff} />Off
+            <button type="button" aria-pressed={state === 'off'} disabled={!online || !!busy} onClick={() => void run('off', turnOff)} aria-busy={busy === 'off'}>
+              {busy === 'off' ? <span class="spin" aria-hidden="true" /> : <Icon of={BellOff} />}Off
             </button>
-            <button type="button" aria-pressed={state === 'on'} disabled={!online || !!busy} onClick={() => void run('switch', turnOn)}>
-              <Icon of={Bell} />On
+            <button type="button" aria-pressed={state === 'on'} disabled={!online || !!busy} onClick={() => void run('on', turnOn)} aria-busy={busy === 'on'}>
+              {busy === 'on' ? <span class="spin" aria-hidden="true" /> : <Icon of={Bell} />}On
             </button>
           </div>
-          <p class="meta">When a Claude session needs you, is done or has failed. The choice is kept for this device only.</p>
+          <p class="meta">When a Claude session needs you, is done or has failed. The choice is kept on this device only.</p>
           {state === 'on' && (
             <button type="button" class="btn btn-block" onClick={() => void run('test', sendTest)} disabled={!online || !!busy} aria-busy={busy === 'test'}>
               {busy === 'test' ? <><span class="spin" aria-hidden="true" /><span class="sr">Sending</span></> : <><Icon of={Send} />Send a test notification</>}

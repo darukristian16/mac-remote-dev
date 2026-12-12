@@ -20,7 +20,8 @@ with those issues and call the same sender.
 ## Behaviour
 
 - **Needs you:** when a session enters Needs you. **Done:** on Claude's `Stop` only, so Esc and the
-  idle fallback stay quiet. **Failed:** on `StopFailure`. A Console restart sends nothing.
+  idle fallback stay quiet. **Failed:** on `StopFailure`. A Console restart sends nothing, and neither
+  does an unattended run (`CLAUDE_CODE_SESSION_ATTENDED=0`, measured with claude 2.1.346).
 - Title `<project> · Needs you`, body the row's line (cut at 180 characters). One notification per
   session: a newer one replaces the older.
 - A notification is sent even while the Console is open on that device. An open terminal connection

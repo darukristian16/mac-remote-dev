@@ -55,7 +55,7 @@ func sessionNotice(e sessions.Event, home string) push.Message {
 
 func (s *srv) pushReady(w http.ResponseWriter) bool {
 	if s.cfg.Push == nil {
-		writeErr(w, http.StatusServiceUnavailable, "Notifications are not set up in this Console.")
+		writeErr(w, http.StatusInternalServerError, "Notifications are not set up in this Console.")
 		return false
 	}
 	return true

@@ -94,7 +94,8 @@ type HookEvent struct {
 	NotificationType     string          `json:"notification_type"`
 	LastAssistantMessage string          `json:"last_assistant_message"`
 	Error                string          `json:"error"`
-	AgentID              string          `json:"agent_id"` // set on a subagent's events
+	AgentID              string          `json:"agent_id"`           // set on a subagent's events
+	Unattended           bool            `json:"console_unattended"` // set by `console hook`: nobody is at the session
 }
 
 var hookID = regexp.MustCompile(`^[0-9A-Za-z-]{1,64}$`)
@@ -202,6 +203,8 @@ type Event struct {
 // Called with s.mu held.
 func (s *Supervisor) eventLocked(ev HookEvent, t *track, owned bool, before Status) (Event, bool) {
 	switch {
+	case ev.Unattended:
+		return Event{}, false
 	case t.status == NeedsYou && before != NeedsYou:
 	case ev.Event == "Stop" || ev.Event == "StopFailure":
 	default:

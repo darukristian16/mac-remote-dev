@@ -112,6 +112,11 @@ test('a tapped notification opens the session it is about, with the app closed o
   await page.evaluate((url) => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { open: url } })), open);
   await expect(tab(page, 'Sessions')).toHaveAttribute('aria-current', 'page');
   await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+
+  // An old notification about a session that has ended leads to the Sessions tab.
+  await page.request.post(`${c.url}/api/sessions/end`, { data: { id: sessions[0].id } });
+  await page.goto(c.url + open);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions');
 });
 
 test('a session that ends while open says so', async ({ page }) => {
