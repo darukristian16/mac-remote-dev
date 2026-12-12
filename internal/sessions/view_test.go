@@ -656,7 +656,7 @@ func TestOpenViewRefusesWhatItCannotOpen(t *testing.T) {
 	t.Run("outside tmux", func(t *testing.T) {
 		s, _ := viewSupervisor(t)
 		hookFrom(t, s, "", "")
-		if _, _, err := s.OpenView(ctx, fixtureID); !errors.Is(err, ErrRefused) || err.Error() != "Started outside tmux" {
+		if _, _, err := s.OpenView(ctx, fixtureID); !errors.Is(err, ErrRefused) || err.Error() != "Started outside tmux. Start it with the cc alias to open it here." {
 			t.Fatal(err)
 		}
 	})

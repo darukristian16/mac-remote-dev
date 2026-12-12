@@ -56,7 +56,7 @@ func (s *Supervisor) load() {
 		}
 		t := &track{status: x.Status, mode: x.Mode, detail: x.Detail, changed: x.Changed, lastEvent: x.Changed, openTools: map[string]bool{}}
 		if !x.Owned {
-			t.pane, t.server = x.Pane, x.Server
+			t.pane, t.server, t.next = x.Pane, x.Server, x.Next
 		}
 		if x.Owned || x.Changed.Before(boot) {
 			if t.status != Ended {

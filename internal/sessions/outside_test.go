@@ -278,7 +278,7 @@ func TestBoardSaysStartedOutsideTmuxWithoutAPane(t *testing.T) {
 	s, _ := newTestSupervisor(t)
 	hook(t, s, "", "02-prompt.json", "/h")
 	s.check(context.Background(), true)
-	if x := board(t, s, fixtureID); x.Openable || x.Why != "Started outside tmux" {
+	if x := board(t, s, fixtureID); x.Openable || x.Why != "Started outside tmux. Start it with the cc alias to open it here." {
 		t.Fatalf("%+v", x)
 	}
 }

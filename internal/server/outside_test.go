@@ -144,7 +144,7 @@ func TestTerminalRefusesAnOutsideSessionWithTheReason(t *testing.T) {
 	}
 	var body struct{ Error string }
 	testkit.JSON(t, res, &body)
-	if body.Error != "Started outside tmux" {
+	if body.Error != "Started outside tmux. Start it with the cc alias to open it here." {
 		t.Fatalf("reason %q", body.Error)
 	}
 }

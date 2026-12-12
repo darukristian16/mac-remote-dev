@@ -93,6 +93,12 @@ export function push(screen: Screen) {
   commit({ ...n, sheet: null, stacks: { ...n.stacks, [n.tab]: [...n.stacks[n.tab], screen] }, dir: 'push' });
 }
 
+/** Puts screen in the current one's place: no Back step is added, so it needs no tap. */
+export function replace(screen: Screen) {
+  const n = nav.value;
+  commit({ ...n, stacks: { ...n.stacks, [n.tab]: [...n.stacks[n.tab].slice(0, -1), screen] } });
+}
+
 /** Back from the app bar or a sheet's close button: the same as Android Back. */
 export function back() {
   if (depth > 0) history.back();

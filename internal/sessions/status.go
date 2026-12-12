@@ -61,6 +61,7 @@ type track struct {
 	refusal    string          // why an outside session cannot open, once checked; empty if it can
 	checked    bool            // whether refusal has been worked out for the current pane
 	unread     bool            // tmux could not be read for the current pane: try again only in the full check
+	next       string          // the outside row /clear started in this one's pane
 }
 
 // other is a session the Console did not start, known from its hooks.
@@ -145,6 +146,7 @@ func (s *Supervisor) applyHook(ev HookEvent, pane, tmux string, w *waiting) *tra
 		showOldest(t)
 	}
 	t.lastEvent = now
+	moved := false
 	if owned {
 		if ownPane != "" {
 			t.pane = ownPane
@@ -153,8 +155,16 @@ func (s *Supervisor) applyHook(ev HookEvent, pane, tmux string, w *waiting) *tra
 		// An outside session: remember where it runs, on whichever tmux server.
 		if t.pane != pane || t.server != filepath.Clean(server) {
 			t.checked, t.refusal, t.unread = false, "", false
+			moved = true // what the row says about opening no longer holds: the page is told
 		}
 		t.pane, t.server = pane, filepath.Clean(server)
+	}
+	linked := false
+	if !owned && (ev.Event == "SessionStart" || ev.Event == "UserPromptSubmit") {
+		linked, t.next = t.next != "", "" // it runs again
+	}
+	if !owned && ev.Event == "SessionStart" && ev.Source == "clear" && pane != "" {
+		linked = s.succeed(ev.SessionID, t, now) || linked
 	}
 	if ev.TranscriptPath != "" {
 		t.transcript = ev.TranscriptPath
@@ -163,12 +173,42 @@ func (s *Supervisor) applyHook(ev HookEvent, pane, tmux string, w *waiting) *tra
 	if t.status != before.status || t.detail != before.detail {
 		t.changed = now
 	}
-	changed := t.status != before.status || t.detail != before.detail || t.mode != before.mode || oldest(t) != shown
+	changed := moved || linked || t.status != before.status || t.detail != before.detail || t.mode != before.mode || oldest(t) != shown
 	s.mu.Unlock()
 	if changed {
 		s.notify()
 	}
 	return t
+}
+
+// clearGap is the longest between the two hooks /clear sends, one session's end and the next one's
+// start. Each gives up after a second.
+const clearGap = 10 * time.Second
+
+// succeed links the outside session that ran in t's pane until now to id, which /clear started there,
+// and reports whether it did. That is the one last heard of in the pane: still running (its
+// SessionEnd may come after, the hooks being async) or ended just now. Every row that named it names
+// id instead, so one step follows a chain. Called with s.mu held.
+func (s *Supervisor) succeed(id string, t *track, now time.Time) bool {
+	var last *other
+	for row, o := range s.others {
+		if row == id || o.owned || o.t.pane != t.pane || o.t.server != t.server {
+			continue
+		}
+		if last == nil || o.t.lastEvent.After(last.t.lastEvent) {
+			last = o
+		}
+	}
+	if last == nil || last.t.next != "" || last.t.status == Ended && now.Sub(last.t.lastEvent) > clearGap {
+		return false
+	}
+	last.t.next = id
+	for _, o := range s.others {
+		if o.t.next == last.s.ID && o.s.ID != id {
+			o.t.next = id
+		}
+	}
+	return true
 }
 
 // trackFor finds or makes the track an event belongs to. Called with s.mu held.
@@ -575,7 +615,7 @@ func (s *Supervisor) trimEnded() {
 }
 
 func withTrack(x Session, t *track, owned bool) Session {
-	x.Owned, x.Ask = owned, nil
+	x.Owned, x.Ask, x.Next = owned, nil, ""
 	if t == nil {
 		x.Status, x.Changed = Done, x.Started
 		return x
@@ -585,7 +625,7 @@ func withTrack(x Session, t *track, owned bool) Session {
 		a := w.ask
 		x.Ask = &a
 	}
-	x.Openable, x.Why = false, ""
+	x.Openable, x.Why, x.Next = false, "", t.next
 	if !owned && t.status != Ended {
 		switch {
 		case t.pane == "":

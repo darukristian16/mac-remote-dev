@@ -646,6 +646,7 @@ test('the Sessions board groups every session by status, Needs you first', async
 const ASKING = '33333333-3333-4333-8333-333333333333';
 const GONE = 'That prompt was already answered or timed out.';
 const IN_TERMINAL = 'Answer in the terminal on the Host.';
+const NO_TMUX = 'Started outside tmux. Start it with the cc alias to open it here.';
 const section = (page: Page, title: string) => page.locator('main .section', { has: page.getByRole('heading', { name: title, exact: true }) });
 
 /** The Sessions board with one session, started outside the Console, working. */
@@ -752,7 +753,7 @@ test('a command too long to show has no buttons', async ({ page }) => {
   // Not held: the hook ends at once, with no decision.
   expect(await asked.out).toBe('');
   const row = section(page, 'Needs you').locator('.row');
-  await expect(row).toContainText('Started outside tmux');
+  await expect(row).toContainText(NO_TMUX);
   await expect(row.getByRole('button')).toHaveCount(0);
   await expect(row.locator('pre')).toHaveCount(0);
 });
@@ -1171,6 +1172,40 @@ test.describe('outside sessions', () => {
   }
 
   const ended = (page: Page) => page.getByRole('heading', { name: 'This session has ended' });
+  const NEXT = '66666666-6666-4666-8666-666666666666';
+
+  /** The two hooks /clear sends from the pane: the old id ends, a new one starts. */
+  function clear(at: Pane) {
+    const send = (id: string, file: string, was: string, is: string) =>
+      execFileSync(BIN, ['hook'], { input: event(id, file).replace(was, is), env: hookEnv(at) });
+    send(OUTSIDE, '09-end.json', 'prompt_input_exit', 'clear');
+    send(NEXT, '01-startup.json', '"source": "startup"', '"source": "clear"');
+  }
+
+  /** Notes, from now on, any frame that says the session ended: a passing one counts too. */
+  const watchForEnded = (page: Page) => page.evaluate(() => {
+    const w = window as unknown as { sawEnded?: boolean };
+    new MutationObserver(() => { if (document.body.textContent?.includes('This session has ended')) w.sawEnded = true; })
+      .observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  const sawEnded = (page: Page) => page.evaluate(() => !!(window as unknown as { sawEnded?: boolean }).sawEnded);
+
+  /** The screen has moved to the session /clear started: its own view, and the old one's gone. */
+  async function followed(page: Page, run: (...args: string[]) => string) {
+    await expect.poll(() => run('list-sessions', '-F', '#{session_name}').split('\n').sort()).toEqual(['cv-66666666', 'odoo-dev']);
+    await send(page, 'still here');
+    await expect(ended(page)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Resume/ })).toHaveCount(0);
+    expect(await sawEnded(page)).toBe(false);
+  }
+
+  /** Nothing to open: the row says so, has no chevron, and a tap on it goes nowhere. */
+  async function noOpen(page: Page, row: Locator) {
+    await expect(row.getByRole('button')).toHaveCount(0);
+    await expect(row.locator('.row-chev')).toHaveCount(0);
+    await row.locator('.row-title').click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions');
+  }
   const interrupt = (page: Page) => page.getByRole('group', { name: 'Terminal keys' }).getByRole('button', { name: 'Control C' }).click();
 
   test('Open on an outside row shows Claude\'s screen and the owner\'s tmux is unchanged', async ({ page }) => {
@@ -1195,12 +1230,12 @@ test.describe('outside sessions', () => {
     await tab(page, 'Sessions').click();
     hook(OUTSIDE, '02-prompt.json');
     const row = page.locator('main .row');
-    await expect(row).toContainText('Started outside tmux');
+    await expect(row).toContainText(NO_TMUX);
     hook(OUTSIDE, '04-permission.json');
     await expect(row).toContainText('Needs you');
-    await expect(row).toContainText('Started outside tmux');
+    await expect(row).toContainText(NO_TMUX);
     await expect(row).not.toContainText(IN_TERMINAL);
-    await expect(row.getByRole('button')).toHaveCount(0);
+    await noOpen(page, row);
   });
 
   test('A refused outside session shows why and has no Open', async ({ page }) => {
@@ -1211,7 +1246,7 @@ test.describe('outside sessions', () => {
     hook(OUTSIDE, '02-prompt.json', 'app', at);
     const row = page.locator('main .row');
     await expect(row).toContainText('Claude shares its window with other panes');
-    await expect(row.getByRole('button')).toHaveCount(0);
+    await noOpen(page, row);
   });
 
   test('The screen says ended when Claude leaves', async ({ page }) => {
@@ -1224,9 +1259,9 @@ test.describe('outside sessions', () => {
   test('End is not offered for an outside session', async ({ page }) => {
     const { row } = await outsideRow(page);
     await expect(row.getByRole('button', { name: /^End / })).toHaveCount(0);
+    await expect(row.locator('.row-chev')).toBeVisible();
     await row.getByRole('button', { name: /^app/ }).click();
     await expect(page.locator('.term')).toContainText('Claude stand-in ready');
-    await expect(page.getByRole('button', { name: /^End\b/ })).toHaveCount(0);
     // Nor what the Host serves only for its own sessions.
     await expect(page.getByRole('button', { name: 'Scrollback' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Attach a file' })).toHaveCount(0);
@@ -1234,18 +1269,56 @@ test.describe('outside sessions', () => {
     await expect(page.getByRole('textbox', { name: 'Message Claude' })).toBeEnabled();
   });
 
-  test('The screen stays open when /clear ends the row it was opened from', async ({ page }) => {
-    const { at } = await openOutside(page);
-    // /clear: SessionEnd, then a SessionStart with a new id in the same pane.
-    const read = page.waitForResponse(async (r) => r.url().endsWith('/api/sessions') &&
-      (await r.json()).sessions.some((x: { id: string; status: string }) => x.id === OUTSIDE && x.status === 'ended'));
-    hook(OUTSIDE, '09-end.json', 'app', at);
-    hook('66666666-6666-4666-8666-666666666666', '01-startup.json', 'app', at);
-    await read;
-    await send(page, 'still here');
-    await expect(ended(page)).toHaveCount(0);
-    await interrupt(page);
-    await expect(ended(page)).toBeVisible();
+  test('After /clear the screen moves to the session started in the same pane', async ({ page }) => {
+    const { run, at } = await openOutside(page);
+    await watchForEnded(page);
+    clear(at);
+    await followed(page, run);
+    // In place of the old one, not on top of it: Back is the board.
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions');
+  });
+
+  test('A connection that dropped before /clear comes back on the new session', async ({ page }) => {
+    let drop = () => {};
+    let down = false;
+    await page.routeWebSocket(/\/terminal$/, (ws) => {
+      // The Host refuses the cleared id before the socket opens.
+      if (down && ws.url().includes(OUTSIDE)) { void ws.close(); return; }
+      ws.connectToServer();
+      drop = () => { down = true; void ws.close({ code: 1011 }); };
+    });
+    const { run, at } = await openOutside(page);
+    drop();
+    await expect(page.getByText(/^Lost the connection to this session/)).toBeVisible();
+    await watchForEnded(page);
+    // As a Phone that wakes: the list is read once both hooks are in.
+    let release = () => {};
+    const asleep = new Promise<void>((ok) => { release = ok; });
+    await page.route('**/api/sessions', async (route) => { await asleep; await route.continue(); });
+    clear(at);
+    release();
+    await followed(page, run);
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions');
+  });
+
+  test('A cleared row offers no Resume while the session that followed it runs', async ({ page }) => {
+    const { at } = await ownerTmux();
+    await page.goto(c.url);
+    await tab(page, 'Projects').click(); // Resume is offered once the Projects are read
+    await expect(page.getByRole('button', { name: /^app/ })).toBeVisible();
+    await tab(page, 'Sessions').click();
+    hook(OUTSIDE, '02-prompt.json', 'app', at);
+    clear(at);
+    const old = section(page, 'Ended').locator('.row');
+    await expect(old).toHaveCount(1);
+    await expect(section(page, 'Done').locator('.row').getByRole('button', { name: /^app/ })).toBeVisible();
+    await expect(old.getByRole('button', { name: /^Resume/ })).toHaveCount(0);
+    // Once the new one ends too, the old conversation can be resumed again.
+    hook(NEXT, '09-end.json', 'app', at);
+    await expect(old).toHaveCount(2);
+    await expect(old.getByRole('button', { name: /^Resume/ })).toHaveCount(2);
   });
 
   test('A session that ended while the connection was down says so instead of reconnecting', async ({ page }) => {

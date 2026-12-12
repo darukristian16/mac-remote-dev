@@ -54,6 +54,9 @@ type Session struct {
 	// and if not, why.
 	Openable bool   `json:"openable,omitempty"`
 	Why      string `json:"why,omitempty"`
+	// Next is the id of the row /clear started in this session's pane, for one the Console did not
+	// start: the newest of the chain, so one step follows it.
+	Next string `json:"next,omitempty"`
 }
 
 // Tmux session options that tag a Console session.

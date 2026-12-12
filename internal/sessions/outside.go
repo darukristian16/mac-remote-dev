@@ -16,7 +16,7 @@ import (
 
 // Why texts the board shows for an outside session that cannot open.
 const (
-	whyNoTmux       = "Started outside tmux"
+	whyNoTmux       = "Started outside tmux. Start it with the cc alias to open it here."
 	whyForeignTmux  = "This tmux server is not the owner's"
 	whyLeft         = "Claude is no longer in this pane"
 	whyConsole      = "This is a Console session: open it from its own row"
