@@ -621,7 +621,9 @@ func (s *Supervisor) killTagged(ctx context.Context, v View) {
 func (s *Supervisor) rescueStrays(ctx context.Context, v View, home, keep string) (left bool, err error) {
 	defer func() {
 		if err != nil {
-			_, _ = s.tmuxOn(ctx, v.Server, "set-option", "-t", "="+v.Name+":", "destroy-unattached", "off")
+			// The tag is checked in the same command: the list may not have been read.
+			target := "=" + v.Name + ":"
+			_, _ = s.tmuxOn(ctx, v.Server, "if-shell", "-F", "-t", target, "#{"+tagView+"}", "set-option -t "+target+" destroy-unattached off")
 		}
 	}()
 	out, err := s.tmuxOn(ctx, v.Server, "list-windows", "-a", "-F", "#{session_id}\t#{session_name}\t#{"+tagView+"}\t#{window_id}")

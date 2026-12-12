@@ -2101,6 +2101,21 @@ func TestAViewWhoseWindowsCannotBeMovedIsNotKilled(t *testing.T) {
 	}
 }
 
+// A list that fails leaves a session of the owner's with a view's name as it was.
+func TestAFailedListChangesNoSessionOfTheOwners(t *testing.T) {
+	sock, run := newServer(t)
+	run("new-session", "-d", "-s", viewName, "sleep", "600")
+	before := run("show-options", "-t", "="+viewName+":")
+	s, _ := viewSupervisor(t)
+	failTmux(t, s, failList("", ""))
+	if err := s.killView(context.Background(), View{Server: sock, Name: viewName}, ""); err == nil {
+		t.Fatal("no error from a list that fails")
+	}
+	if got := run("show-options", "-t", "="+viewName+":"); got != before || !hasSession(run, viewName) {
+		t.Fatalf("the owner's session was changed:\n%s\nwas:\n%s", got, before)
+	}
+}
+
 func failMove(view, first string) string {
 	return `*"move-window -d -s =` + view + ":" + first + ` -t"*`
 }
