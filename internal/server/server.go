@@ -636,8 +636,9 @@ func (s *srv) sessionTerminal(w http.ResponseWriter, r *http.Request) {
 			return viewEnd(v.Ended())
 		default:
 		}
-		// tmux ended the attach without the Console closing the view: its hook removed it as Claude's
-		// window closed, moved or joined another, or someone killed it. Claude's pane says which.
+		// tmux ended the attach without the Console closing the view: tmux removed it with Claude's
+		// window (closed, or emptied as Claude's pane joined another), or someone killed it. Claude's
+		// pane says which.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 		defer cancel()
 		if here, why := s.cfg.Sessions.ViewWent(ctx, v); here {

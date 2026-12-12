@@ -45,15 +45,15 @@ func ownerServer(t *testing.T) (string, func(args ...string) string) {
 		_ = exec.Command(real, "-S", sock, "kill-server").Run()
 		_ = os.RemoveAll(dir)
 	})
-	run("new-session", "-d", "-s", "base", "sleep 600")
+	run("new-session", "-d", "-s", "base", "sleep", "600")
 	return sock, run
 }
 
-// outsideClaude puts a session on the owner's server running cmd in a pane (after a shell) and
-// reports it to the Console as its hook would. It returns the pane.
+// outsideClaude puts a session on the owner's server running cmd in a pane (after a shell, not a login
+// one) and reports it to the Console as its hook would. It returns the pane.
 func outsideClaude(t *testing.T, c *testkit.Console, sock string, run func(args ...string) string, cmd string) string {
 	t.Helper()
-	run("new-session", "-d", "-s", "odoo-dev", "-n", "claude", "sh")
+	run("new-session", "-d", "-s", "odoo-dev", "-n", "claude", "sh", "-i")
 	pane := run("display-message", "-p", "-t", "odoo-dev:claude", "#{pane_id}")
 	run("send-keys", "-t", pane, cmd, "Enter")
 	want, _, _ := strings.Cut(cmd, " ")
@@ -133,7 +133,7 @@ func TestTerminalRefusesAnOutsideSessionWithTheReason(t *testing.T) {
 	// Any other refusal answers 409 with the reason the board shows: here a session whose hook named
 	// no tmux socket, so it was started outside tmux as far as the Console knows.
 	run("kill-session", "-t", "odoo-dev")
-	run("new-session", "-d", "-s", "second", "-n", "claude", "sh")
+	run("new-session", "-d", "-s", "second", "-n", "claude", "sh", "-i")
 	pane2 := run("display-message", "-p", "-t", "second:claude", "#{pane_id}")
 	run("send-keys", "-t", pane2, "cat", "Enter")
 	waitFor(t, func() bool { return run("display-message", "-p", "-t", pane2, "#{pane_current_command}") == "cat" })
@@ -244,7 +244,7 @@ func TestTerminalEndsWhenClaudeLeavesBeforeTheSizeArrives(t *testing.T) {
 }
 
 func TestTerminalDoesNotRepeatTmuxsErrorToThePage(t *testing.T) {
-	c, _, _, _ := loggedConsole(t, `case "$*" in *"new-session -d -t"*) echo "no good on /private/sock" >&2; exit 1;; esac
+	c, _, _, _ := loggedConsole(t, `case "$*" in *"link-window"*) echo "no good on /private/sock" >&2; exit 1;; esac
 `)
 	_, res, err := dial(t, c, hookSessionID, testkit.Phone, "")
 	if err == nil || res == nil || res.StatusCode != 500 {
@@ -356,28 +356,48 @@ func TestConsoleOffClosesAnOutsideTerminalAsTurnedOff(t *testing.T) {
 	}
 }
 
-// The owner moves Claude's window (move-window): tmux removes the view (its hook), but Claude runs on.
-// The terminal closes for the page to try again, and the next open works on the moved window.
-func TestTerminalComesBackAfterClaudesWindowMoves(t *testing.T) {
+// The owner moves Claude's window, in its session or to another: the view is linked to the window and
+// stays on it, so the terminal goes on as it was.
+func TestTerminalStaysOnClaudeWhenItsWindowMoves(t *testing.T) {
 	c, _, run, _ := outsideConsole(t)
-	run("new-window", "-d", "-t", "=odoo-dev:", "-n", "other", "sleep 600")
+	run("new-window", "-d", "-t", "=odoo-dev:", "-n", "other", "sleep", "600")
+	run("new-session", "-d", "-s", "elsewhere", "sleep", "600")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	ws := openTerminal(t, ctx, c, hookSessionID)
 	run("move-window", "-s", "=odoo-dev:claude", "-t", "=odoo-dev:7")
-	if ce := closeOf(t, ctx, ws); ce.Code != websocket.StatusTryAgainLater || ce.Reason != "Claude's window moved" {
+	run("swap-window", "-s", "=odoo-dev:7", "-t", "=odoo-dev:other")
+	run("move-window", "-s", "=odoo-dev:other", "-t", "=elsewhere:")
+	time.Sleep(500 * time.Millisecond) // several of the watcher's polls
+	must(t, ws.Write(ctx, websocket.MessageBinary, []byte("moved\r")))
+	readUntil(t, ctx, ws, "MOVED")
+}
+
+// Someone kills the view in tmux while Claude stays alone in its window: the terminal closes for the
+// page to try again, and the next open works.
+func TestTerminalComesBackAfterItsViewIsKilled(t *testing.T) {
+	c, _, run, _ := outsideConsole(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ws := openTerminal(t, ctx, c, hookSessionID)
+	views := viewsOf(run)
+	if len(views) != 1 {
+		t.Fatalf("views %v", views)
+	}
+	run("kill-session", "-t", "="+views[0])
+	if ce := closeOf(t, ctx, ws); ce.Code != websocket.StatusTryAgainLater || ce.Reason != "The view was closed in tmux" {
 		t.Fatalf("closed with %d %q", ce.Code, ce.Reason)
 	}
 	again := openTerminal(t, ctx, c, hookSessionID)
-	must(t, again.Write(ctx, websocket.MessageBinary, []byte("moved\r")))
-	readUntil(t, ctx, again, "MOVED")
+	must(t, again.Write(ctx, websocket.MessageBinary, []byte("again\r")))
+	readUntil(t, ctx, again, "AGAIN")
 }
 
 // The owner joins Claude's pane to another window: the terminal closes for the page to try again with
 // the board's reason, and opening is refused while it is shared.
 func TestTerminalSaysSharedAfterClaudesPaneJoinsAnotherWindow(t *testing.T) {
 	c, _, run, pane := outsideConsole(t)
-	run("new-window", "-d", "-t", "=odoo-dev:", "-n", "other", "sleep 600")
+	run("new-window", "-d", "-t", "=odoo-dev:", "-n", "other", "sleep", "600")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	ws := openTerminal(t, ctx, c, hookSessionID)
@@ -394,7 +414,7 @@ func TestTerminalSaysSharedAfterClaudesPaneJoinsAnotherWindow(t *testing.T) {
 // Claude's window closing because Claude went with it still says the session ended.
 func TestTerminalSaysEndedWhenClaudesWindowCloses(t *testing.T) {
 	c, _, run, _ := outsideConsole(t)
-	run("new-window", "-d", "-t", "=odoo-dev:", "-n", "other", "sleep 600")
+	run("new-window", "-d", "-t", "=odoo-dev:", "-n", "other", "sleep", "600")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	ws := openTerminal(t, ctx, c, hookSessionID)

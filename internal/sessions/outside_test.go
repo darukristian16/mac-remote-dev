@@ -17,6 +17,12 @@ import (
 
 // newServer starts a private tmux server on a socket of its own and returns the socket and a runner.
 func newServer(t *testing.T) (string, func(args ...string) string) {
+	return startServer(t, nil)
+}
+
+// startServer is newServer; start, if not nil, changes the command that starts the server. Its first
+// session runs a command, not a shell.
+func startServer(t *testing.T, start func(*exec.Cmd)) (string, func(args ...string) string) {
 	t.Helper()
 	real, err := exec.LookPath("tmux")
 	if err != nil {
@@ -38,7 +44,13 @@ func newServer(t *testing.T) (string, func(args ...string) string) {
 		_ = exec.Command(real, "-S", sock, "kill-server").Run()
 		_ = os.RemoveAll(dir)
 	})
-	run("new-session", "-d", "-s", "base", "sleep 600")
+	cmd := exec.Command(real, "-S", sock, "-f", "/dev/null", "new-session", "-d", "-s", "base", "sleep", "600")
+	if start != nil {
+		start(cmd)
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("tmux new-session: %v: %s", err, out)
+	}
 	return sock, run
 }
 

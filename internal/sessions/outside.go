@@ -123,9 +123,9 @@ func (s *Supervisor) inspect(ctx context.Context, server, pane string) (paneFact
 	facts := paneFacts{Exists: true, Command: f[1], Panes: n, Active: f[3] == "1", Session: f[4], WindowID: f[5],
 		Dead: f[6] == "1", View: f[7] != ""}
 	if facts.View {
-		// A pane in a view is also in the session the view is grouped with, and tmux may name either:
-		// it is a view's pane only if no other session has it. A view is known by its tag, not its
-		// name: the owner may name a session cv-… too.
+		// A view's window is linked to the owner's session too, and tmux may name either: it is a
+		// view's pane only if no other session has it (the owner killed their session while the view
+		// was open). A view is known by its tag, not its name: the owner may name a session cv-… too.
 		if out, err := s.tmuxOn(ctx, server, "list-panes", "-a", "-F", "#{pane_id}\t#{session_name}\t#{"+tagView+"}"); err == nil {
 			for _, l := range strings.Split(out, "\n") {
 				g := strings.Split(strings.TrimRight(l, "\r"), "\t")
