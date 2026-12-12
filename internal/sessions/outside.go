@@ -1,0 +1,122 @@
+package sessions
+
+// Outside sessions: Claude sessions started in tmux elsewhere than by the Console. The board checks
+// that the pane still holds Claude and that its tmux server is the owner's, and says whether the
+// session can open as a Terminal screen.
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+// Why texts the board shows for an outside session that cannot open.
+const (
+	whyNoTmux       = "Started outside tmux"
+	whyForeignTmux  = "This tmux server is not the owner's"
+	whyLeft         = "Claude is no longer in this pane"
+	whyConsole      = "This is a Console session: open it from its own row"
+	whyShared       = "Claude shares its window with other panes"
+	whyConsoleView  = "This is a Console view"
+	consoleViewName = "cv-"
+)
+
+// checkSocket is nil only if path is an absolute, unlinked socket owned by uid that nobody else can
+// write to.
+func checkSocket(path string, uid int) error {
+	if !filepath.IsAbs(path) {
+		return errors.New("socket path is not absolute")
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSocket == 0 || fi.Mode()&os.ModeSymlink != 0 {
+		return errors.New("not a socket")
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || int(st.Uid) != uid {
+		return errors.New("socket is not owned by the owner")
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return errors.New("socket is writable by others")
+	}
+	return nil
+}
+
+// paneFacts is what tmux says about one pane.
+type paneFacts struct {
+	Exists   bool
+	Command  string
+	Panes    int
+	Active   bool
+	Session  string
+	WindowID string
+}
+
+// tmuxOn runs tmux on server: the Console's own (or "") by default, any other with -S.
+func (s *Supervisor) tmuxOn(ctx context.Context, server string, args ...string) (string, error) {
+	if server != "" && !s.isOwnServer(server) {
+		args = append([]string{"-S", server}, args...)
+	}
+	return s.tmux(ctx, args...)
+}
+
+// isOwnServer reports whether server is the Console's own tmux server.
+func (s *Supervisor) isOwnServer(server string) bool {
+	return s.socket != "" && filepath.Clean(server) == filepath.Clean(s.socket)
+}
+
+// inspect reads pane on server. ok is false when tmux cannot be read: keep what we know.
+func (s *Supervisor) inspect(ctx context.Context, server, pane string) (paneFacts, bool) {
+	out, err := s.tmuxOn(ctx, server, "display-message", "-p", "-t", pane,
+		"#{pane_id}\t#{pane_current_command}\t#{window_panes}\t#{pane_active}\t#{session_name}\t#{window_id}")
+	if err != nil {
+		msg := err.Error()
+		if strings.Contains(msg, "can't find pane") || strings.Contains(msg, "no server running") {
+			return paneFacts{}, true
+		}
+		return paneFacts{}, false
+	}
+	f := strings.Split(strings.TrimRight(out, "\r\n"), "\t")
+	if len(f) != 6 {
+		return paneFacts{}, false
+	}
+	if f[0] != pane {
+		return paneFacts{}, true // tmux answered for another pane: this one does not exist
+	}
+	n, _ := strconv.Atoi(f[2])
+	return paneFacts{Exists: true, Command: f[1], Panes: n, Active: f[3] == "1", Session: f[4], WindowID: f[5]}, true
+}
+
+// atShell reports whether cmd is a shell, which is what a pane shows once Claude has left. A pane
+// running Claude reports its version, so "not claude" proves nothing.
+func atShell(cmd string) bool {
+	switch strings.TrimPrefix(cmd, "-") {
+	case "sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh":
+		return true
+	}
+	return false
+}
+
+// refusal is "" when the pane may be opened, else why not.
+func (s *Supervisor) refusal(server string, f paneFacts) string {
+	if !s.isOwnServer(server) && checkSocket(server, os.Getuid()) != nil {
+		return whyForeignTmux
+	}
+	switch {
+	case !f.Exists || atShell(f.Command):
+		return whyLeft
+	case strings.HasPrefix(f.Session, Prefix):
+		return whyConsole
+	case f.Panes > 1 && !f.Active:
+		return whyShared
+	case strings.HasPrefix(f.Session, consoleViewName):
+		return whyConsoleView
+	}
+	return ""
+}

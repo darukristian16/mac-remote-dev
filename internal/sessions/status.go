@@ -24,8 +24,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 )
 
 // Status is where a Claude session stands (GLOSSARY: Session status).
@@ -60,6 +58,8 @@ type track struct {
 	asks       []*waiting      // permission prompts held open, oldest first
 	seenMod    time.Time       // the transcript's mtime when it was last read
 	hookID     string          // Claude's current session id (differs from a Console id after /clear)
+	refusal    string          // why an outside session cannot open, once checked; empty if it can
+	checked    bool            // whether refusal has been worked out for the current pane
 }
 
 // other is a session the Console did not start, known from its hooks.
@@ -150,6 +150,9 @@ func (s *Supervisor) applyHook(ev HookEvent, pane, tmux string, w *waiting) *tra
 		}
 	} else if pane != "" && filepath.IsAbs(server) && !strings.ContainsRune(server, 0) {
 		// An outside session: remember where it runs, on whichever tmux server.
+		if t.pane != pane || t.server != filepath.Clean(server) {
+			t.checked, t.refusal = false, ""
+		}
 		t.pane, t.server = pane, filepath.Clean(server)
 	}
 	if ev.TranscriptPath != "" {
@@ -352,6 +355,8 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 		owned bool
 		path  string
 		pane  string
+		serv  string
+		probe bool // inspect the pane this round
 	}
 	var jobs []job
 	s.mu.Lock()
@@ -362,11 +367,8 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 	}
 	for _, o := range s.others {
 		if o.t.status != Ended {
-			pane := o.t.pane
-			if s.socket == "" || o.t.server != filepath.Clean(s.socket) {
-				pane = "" // not provably the Console's tmux server: it cannot tell whether that pane exists
-			}
-			jobs = append(jobs, job{t: o.t, path: o.t.transcript, pane: pane})
+			jobs = append(jobs, job{t: o.t, path: o.t.transcript, pane: o.t.pane, serv: o.t.server,
+				probe: o.t.pane != "" && (!o.t.checked || panesToo)})
 		}
 	}
 	s.mu.Unlock()
@@ -377,9 +379,9 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 		if fi, err := os.Stat(j.path); err == nil {
 			mod = fi.ModTime()
 		}
-		gone := false
-		if !j.owned && j.pane != "" && panesToo {
-			gone = s.paneGone(ctx, j.pane)
+		gone, probed, why := false, false, ""
+		if j.probe {
+			gone, why, probed = s.probePane(ctx, j.serv, j.pane)
 		}
 		interrupted := false
 		s.mu.Lock()
@@ -394,6 +396,9 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 		before := t.status
 		if readTail {
 			t.seenMod = mod
+		}
+		if probed && t.pane == j.pane && t.server == j.serv {
+			t.refusal, t.checked = why, true
 		}
 		last := t.lastEvent
 		if mod.After(last) {
@@ -427,17 +432,20 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 	}
 }
 
-// paneGone reports whether tmux says the pane no longer exists. Any other answer keeps it.
-func (s *Supervisor) paneGone(ctx context.Context, pane string) bool {
-	res, err := s.o.Programs.Run(ctx, "", hostprog.Tmux, "-u", "display-message", "-p", "-t", pane, "#{pane_id}")
-	if err != nil {
-		return false
+// probePane looks at an outside session's pane: whether Claude left it, and why it cannot open if so.
+// probed is false when nothing could be learned; what we know stays.
+func (s *Supervisor) probePane(ctx context.Context, server, pane string) (gone bool, why string, probed bool) {
+	if !s.isOwnServer(server) && checkSocket(server, os.Getuid()) != nil {
+		return false, whyForeignTmux, true // not the owner's tmux: do not run it at all
 	}
-	if res.ExitCode == 0 {
-		return false
+	f, ok := s.inspect(ctx, server, pane)
+	if !ok {
+		return false, "", false
 	}
-	msg := string(res.Stderr)
-	return strings.Contains(msg, "can't find pane") || strings.Contains(msg, "no server running")
+	if !f.Exists || atShell(f.Command) {
+		return true, whyLeft, true
+	}
+	return false, s.refusal(server, f), true
 }
 
 // tailBytes is how much of a transcript's end is read to find its last entry.
@@ -559,6 +567,17 @@ func withTrack(x Session, t *track, owned bool) Session {
 	if w := oldest(t); w != nil {
 		a := w.ask
 		x.Ask = &a
+	}
+	x.Openable, x.Why = false, ""
+	if !owned && t.status != Ended {
+		switch {
+		case t.pane == "":
+			x.Why = whyNoTmux
+		case t.refusal != "":
+			x.Why = t.refusal
+		case t.checked:
+			x.Openable = true
+		}
 	}
 	return x
 }
