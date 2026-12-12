@@ -14,7 +14,9 @@ export const TABS: Tab[] = ['home', 'sessions', 'projects', 'services', 'files']
 export type Screen =
   | { s: 'home' } | { s: 'sessions' } | { s: 'projects' } | { s: 'services' } | { s: 'files' }
   | { s: 'host' } | { s: 'licences' } | { s: 'licence'; id: string }
-  | { s: 'project'; id: string } | { s: 'hidden' } | { s: 'session'; id: string } | { s: 'scrollback'; id: string };
+  | { s: 'project'; id: string } | { s: 'hidden' } | { s: 'scrollback'; id: string }
+  /** seen: the sessions this screen showed before it followed /clear to this one. */
+  | { s: 'session'; id: string; seen?: string[] };
 
 export type Sheet = { s: 'appearance' } | { s: 'addProject' } | { s: 'newSession'; path: string } | { s: 'endSession'; id: string }
   | { s: 'allow'; id: string; ask: string };

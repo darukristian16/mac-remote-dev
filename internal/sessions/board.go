@@ -29,6 +29,9 @@ type boardEntry struct {
 	Session
 	Pane   string `json:"pane,omitempty"`
 	Server string `json:"server,omitempty"`
+	// The halves of a /clear not yet paired (track.clearEnd, track.clearStart).
+	ClearEnd   time.Time `json:"clear_end,omitzero"`
+	ClearStart time.Time `json:"clear_start,omitzero"`
 }
 
 // load reads the board file. A Console session comes back Ended until Sync finds it running in tmux;
@@ -57,6 +60,7 @@ func (s *Supervisor) load() {
 		t := &track{status: x.Status, mode: x.Mode, detail: x.Detail, changed: x.Changed, lastEvent: x.Changed, openTools: map[string]bool{}}
 		if !x.Owned {
 			t.pane, t.server, t.next = x.Pane, x.Server, x.Next
+			t.clearEnd, t.clearStart = x.ClearEnd, x.ClearStart
 		}
 		if x.Owned || x.Changed.Before(boot) {
 			if t.status != Ended {
@@ -80,6 +84,7 @@ func (s *Supervisor) entries() []boardEntry {
 		out[i].Session = x
 		if o, ok := s.others[x.ID]; ok && !o.owned {
 			out[i].Pane, out[i].Server = o.t.pane, o.t.server
+			out[i].ClearEnd, out[i].ClearStart = o.t.clearEnd, o.t.clearStart
 		}
 	}
 	return out

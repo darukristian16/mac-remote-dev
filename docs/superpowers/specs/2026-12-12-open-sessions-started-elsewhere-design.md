@@ -32,7 +32,7 @@ Claude sessions started in the owner's own tmux (Ghostty or Termius, e.g. `odoo-
 
 ## Design
 
-**What the Console remembers per outside session:** the hook already sends `$TMUX` and `$TMUX_PANE`. Today the Console drops the pane unless the server is its own. New: for a session it does not own, keep the server socket path (the part of `$TMUX` before the first comma) and the pane id, in memory and in `sessions.json` (the path only, no other tmux data). The board's session record gains a field saying whether it can be opened: `openable` (true only when validation below passes now), and for the rest a reason: `outside_tmux` ("Started outside tmux") or a refusal text.
+**What the Console remembers per outside session:** the hook already sends `$TMUX` and `$TMUX_PANE`. Today the Console drops the pane unless the server is its own. New: for a session it does not own, keep the server socket path (the part of `$TMUX` before the first comma) and the pane id, in memory and in `sessions.json` (the path only, no other tmux data). The board's session record gains a field saying whether it can be opened: `openable` (true only when validation below passes now), and for the rest a reason: `outside_tmux` ("Started outside tmux. Start it with the cc alias to open it here.") or a refusal text.
 
 **Validation (at every Open, not only when the event arrives):**
 1. The server is either the Console's own tmux server (the default one, where Ghostty's tmux normally runs too: the Console already trusts it) or a socket from `$TMUX` that passes: absolute path, `Lstat` says it is a socket (not a symlink), owned by the Console's own user, not world-writable, and, if it is group-writable, inside a real folder (not a symlink) of that user with no group or other permissions. Group write is allowed there because tmux 3.8 (umask 022) makes its default and `-L` sockets `srw-rw----` inside a `drwx------` per-user folder. Anything else is refused.
@@ -46,7 +46,7 @@ Claude sessions started in the owner's own tmux (Ghostty or Termius, e.g. `odoo-
 
 **Close:** while a view is open the Console checks the pane once a second and also reacts to hooks. It closes the WebSocket with the "session ended" code and kills the view session when the pane is gone or back at a shell. `SessionEnd` alone does not close it, so `/clear` keeps the view. The Terminal screen then shows the existing ended state. On Console start and on `console off`, it removes any `cv-*` session on the outside servers it has recorded (belt and braces next to `destroy-unattached`). It never kills or detaches anything that is not `cv-*`.
 
-**Board:** an outside tmux session shows Open. A session with no `$TMUX` shows "Started outside tmux" and no Open. A refused one shows its reason, no Open.
+**Board:** an outside tmux session shows Open. A session with no `$TMUX` shows "Started outside tmux. Start it with the cc alias to open it here." and no Open. A refused one shows its reason, no Open.
 
 **Docs:** runbook adds the `cc` alias (`tmux new -A -s cc-$(basename $PWD) claude`), how a tmux-hosted session shows up, and the sizing behaviour above. SPEC line "does not attach a Terminal screen to a pane it does not own" and ADR 0006 are amended.
 

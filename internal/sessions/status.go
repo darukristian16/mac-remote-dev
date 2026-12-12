@@ -62,6 +62,9 @@ type track struct {
 	checked    bool            // whether refusal has been worked out for the current pane
 	unread     bool            // tmux could not be read for the current pane: try again only in the full check
 	next       string          // the outside row /clear started in this one's pane
+	// The halves of a /clear heard from this outside row and not yet paired: when its SessionEnd said
+	// reason "clear", and when its SessionStart said source "clear".
+	clearEnd, clearStart time.Time
 }
 
 // other is a session the Console did not start, known from its hooks.
@@ -146,26 +149,25 @@ func (s *Supervisor) applyHook(ev HookEvent, pane, tmux string, w *waiting) *tra
 		showOldest(t)
 	}
 	t.lastEvent = now
-	moved := false
+	moved, linked := false, false
 	if owned {
 		if ownPane != "" {
 			t.pane = ownPane
 		}
-	} else if pane != "" && filepath.IsAbs(server) && !strings.ContainsRune(server, 0) {
-		// An outside session: remember where it runs, on whichever tmux server.
-		if t.pane != pane || t.server != filepath.Clean(server) {
+	} else {
+		located := pane != "" && filepath.IsAbs(server) && !strings.ContainsRune(server, 0)
+		// An outside session: remember where it runs, on whichever tmux server. One that starts
+		// outside tmux (resumed there) has left the pane it was in.
+		var at, on string
+		if located {
+			at, on = pane, filepath.Clean(server)
+		}
+		if (located || ev.Event == "SessionStart") && (t.pane != at || t.server != on) {
 			t.checked, t.refusal, t.unread = false, "", false
+			t.pane, t.server = at, on
 			moved = true // what the row says about opening no longer holds: the page is told
 		}
-		t.pane, t.server = pane, filepath.Clean(server)
-	}
-	linked := false
-	// Only a SessionStart says a cleared one runs again (a resume): other events of it can arrive late.
-	if !owned && ev.Event == "SessionStart" {
-		linked, t.next = t.next != "", "" // it runs again
-	}
-	if !owned && ev.Event == "SessionStart" && ev.Source == "clear" && t.pane != "" && t.server != "" {
-		linked = s.succeed(ev.SessionID, t, now) || linked
+		linked = s.heardClear(ev, t, located, now)
 	}
 	if ev.TranscriptPath != "" {
 		t.transcript = ev.TranscriptPath
@@ -186,30 +188,70 @@ func (s *Supervisor) applyHook(ev HookEvent, pane, tmux string, w *waiting) *tra
 // start. Each gives up after a second.
 const clearGap = 10 * time.Second
 
-// succeed links the outside session that ran in t's pane until now to id, which /clear started there,
-// and reports whether it did. That is the one last heard of in the pane: still running (its
-// SessionEnd may come after, the hooks being async) or ended just now. Every row that named it names
-// id instead, so one step follows a chain. Called with s.mu held.
-func (s *Supervisor) succeed(id string, t *track, now time.Time) bool {
-	var last *other
-	for row, o := range s.others {
-		if row == id || o.owned || o.t.pane != t.pane || o.t.server != t.server {
+// heardClear records what ev says about a /clear of the outside session ev names, whose track is t,
+// and reports whether the board changed. /clear ends one session with reason "clear" and starts the
+// next with source "clear" (claude 2.1.346); neither names the other, and the hooks are async. So
+// the two are paired when they come from one pane of one tmux server within clearGap of each other,
+// in either order; each half is used once. A session whose end never said "clear" is never linked.
+// located says ev came from a pane. Called with s.mu held.
+func (s *Supervisor) heardClear(ev HookEvent, t *track, located bool, now time.Time) (changed bool) {
+	// Started again other than by /clear (resumed): it follows nothing.
+	if ev.Event == "SessionStart" && ev.Source != "clear" && ev.Source != "compact" {
+		changed = t.next != "" || !t.clearEnd.IsZero()
+		t.next, t.clearEnd, t.clearStart = "", time.Time{}, time.Time{}
+	}
+	ended := ev.Event == "SessionEnd" && ev.Reason == "clear" && t.next == ""
+	started := ev.Event == "SessionStart" && ev.Source == "clear"
+	if !located || !ended && !started {
+		return changed
+	}
+	if ended {
+		t.clearEnd = now
+	} else {
+		t.clearStart = now
+	}
+	me := s.others[ev.SessionID]
+	var match *other
+	var latest time.Time
+	for _, o := range s.others {
+		if o == me || o.owned || o.t.pane != t.pane || o.t.server != t.server {
 			continue
 		}
-		if last == nil || o.t.lastEvent.After(last.t.lastEvent) {
-			last = o
+		half := o.t.clearEnd
+		if ended {
+			half = o.t.clearStart
+		}
+		if !half.IsZero() && now.Sub(half) <= clearGap && (match == nil || half.After(latest)) {
+			match, latest = o, half
 		}
 	}
-	if last == nil || last.t.next != "" || last.t.status == Ended && now.Sub(last.t.lastEvent) > clearGap {
-		return false
+	switch {
+	case match == nil:
+	case ended:
+		s.link(me, match)
+	default:
+		s.link(match, me)
 	}
-	last.t.next = id
+	return true // a half is kept in the board file too
+}
+
+// link records that /clear ended from and started to, using up both halves. Every row of a chain
+// names its newest, so one step follows it. Called with s.mu held.
+func (s *Supervisor) link(from, to *other) {
+	from.t.clearEnd, to.t.clearStart = time.Time{}, time.Time{}
+	newest := to.s.ID
+	if to.t.next != "" {
+		newest = to.t.next
+	}
+	if newest == from.s.ID {
+		return
+	}
 	for _, o := range s.others {
-		if o.t.next == last.s.ID && o.s.ID != id {
-			o.t.next = id
+		if o.t.next == from.s.ID && o.s.ID != newest {
+			o.t.next = newest
 		}
 	}
-	return true
+	from.t.next = newest
 }
 
 // trackFor finds or makes the track an event belongs to. Called with s.mu held.

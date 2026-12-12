@@ -457,7 +457,7 @@ export function EndSessionSheet({ open, id }: { open: boolean; id: string }) {
 }
 
 // ---- the Terminal screen -------------------------------------------------------------------------
-export function SessionScreen({ id }: { id: string }) {
+export function SessionScreen({ id, seen = [] }: { id: string; seen?: string[] }) {
   const list = useSessions();
   const online = useHostReachable();
   const err = useStore(loadError);
@@ -477,11 +477,13 @@ export function SessionScreen({ id }: { id: string }) {
   const x = shows ? row : last.current?.owned === false && state === 'open' ? last.current : undefined;
   const p = last.current && projectOf(last.current);
   const ended = state === 'ended' || (list && !x);
-  // /clear started the next session in the same pane: this screen becomes that one's.
-  const next = row?.owned === false ? row.next : undefined;
+  // /clear started the next session in the same pane: this screen becomes that one's. Each session
+  // once, so no list can send it round in circles.
+  const followed = row?.owned === false ? row.next : undefined;
+  const next = followed && followed !== id && !seen.includes(followed) ? followed : undefined;
   useEffect(() => {
     const s = current(nav.value);
-    if (next && s.s === 'session' && s.id === id) replace({ s: 'session', id: next });
+    if (next && s.s === 'session' && s.id === id) replace({ s: 'session', id: next, seen: [...seen, id] });
   }, [next]);
   // The Console's own sessions are in Projects; one from elsewhere may not be.
   const name = (s: Session) => (s.owned ? projectOf(s)?.name : projectName(s));

@@ -1303,6 +1303,22 @@ test.describe('outside sessions', () => {
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions');
   });
 
+  test('The screen follows to each session once, even if two rows name each other', async ({ page }) => {
+    // The Host never says this; were it to, the screen must not go back and forth.
+    await page.route('**/api/sessions', async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      for (const x of body.sessions) if (x.id === NEXT) x.next = OUTSIDE;
+      await route.fulfill({ response: res, json: body });
+    });
+    const { run, at } = await openOutside(page);
+    let attaches = 0;
+    page.on('websocket', () => { attaches++; });
+    clear(at);
+    await followed(page, run);
+    expect(attaches).toBe(1);
+  });
+
   test('A cleared row offers no Resume while the session that followed it runs', async ({ page }) => {
     const { at } = await ownerTmux();
     await page.goto(c.url);
