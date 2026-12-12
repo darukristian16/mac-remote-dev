@@ -1317,6 +1317,7 @@ test.describe('outside sessions', () => {
     clear(at);
     await followed(page, run);
     expect(attaches).toBe(1);
+    await page.unrouteAll({ behavior: 'ignoreErrors' }); // a late read must not outlive the Console
   });
 
   test('A cleared row offers no Resume while the session that followed it runs', async ({ page }) => {

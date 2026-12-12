@@ -180,8 +180,9 @@ func TestTwoQuickClearsNameTheNewestRow(t *testing.T) {
 		"end, start, start, end": {end(idA), start(idB), start(idC), end(idB)},
 		"start, end, start, end": {start(idB), end(idA), start(idC), end(idB)},
 		// The first clear's hooks arriving after the second's.
-		"the second clear first": {start(idC), start(idB), end(idB), end(idA)},
-		"starts before ends":     {start(idC), start(idB), end(idA), end(idB)},
+		"the second clear first":    {start(idC), start(idB), end(idB), end(idA)},
+		"starts before ends":        {start(idC), start(idB), end(idA), end(idB)},
+		"natural starts, late ends": {start(idB), start(idC), end(idA), end(idB)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _, send := hooks(t, "")
@@ -236,6 +237,27 @@ func TestAClearOutlivesARestart(t *testing.T) {
 			ends(asend, idB)
 			wantNext(t, again, idC, idC, "")
 		})
+	}
+}
+
+// The board keeps whole seconds of when a row was last heard of, so A's end and B's start can tie
+// after a restart; the link must not hang on which row the map yields first.
+func TestARestartBetweenTiedEventsKeepsTheChain(t *testing.T) {
+	for range 20 {
+		file := filepath.Join(t.TempDir(), "sessions.json")
+		_, c, send := hooks(t, file)
+		works(send, idA)
+		starts(send, idB)
+		c.t = c.t.Add(-time.Second) // the next event shares B's second
+		ends(send, idA)
+		restarted, rc, rsend := hooks(t, file)
+		rc.t = c.t.Add(time.Minute)
+		ends(rsend, idB)
+		starts(rsend, idC)
+		wantNext(t, restarted, idC, idC, "")
+		if t.Failed() {
+			return
+		}
 	}
 }
 

@@ -1073,6 +1073,7 @@ func TestOneCheckAnswersForEveryOutsideSession(t *testing.T) {
 	s := outsideSupervisor(t, sock, ownerSession(run, "sleep 600"))
 	const second = "66666666-6666-4666-8666-666666666666"
 	pane := run("new-window", "-d", "-t", "odoo-dev:", "-P", "-F", "#{pane_id}", "sleep 600")
+	settle(run, pane, "sleep 600") // else the pane can still show the shell that starts it
 	ev := strings.ReplaceAll(string(fixture(t, "02-prompt.json", "/Users/owner")), fixtureID, second)
 	if err := s.Hook(pane, sock+",1,0", []byte(ev)); err != nil {
 		t.Fatal(err)

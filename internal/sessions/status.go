@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -192,8 +193,10 @@ const clearGap = 10 * time.Second
 // and reports whether the board changed. /clear ends one session with reason "clear" and starts the
 // next with source "clear" (claude 2.1.346); neither names the other, and the hooks are async. So
 // the two are paired when they come from one pane of one tmux server within clearGap of each other,
-// in either order; each half is used once. A session whose end never said "clear" is never linked.
-// located says ev came from a pane. Called with s.mu held.
+// in either order; each half is used once. A start takes the latest end waiting for it. An end takes
+// a start only while one alone waits: with two, a second /clear is under way and whose is whose
+// shows once its end arrives. A session whose end never said "clear" is never linked. located says
+// ev came from a pane. Called with s.mu held.
 func (s *Supervisor) heardClear(ev HookEvent, t *track, located bool, now time.Time) (changed bool) {
 	// Started again other than by /clear (resumed): it follows nothing.
 	if ev.Event == "SessionStart" && ev.Source != "clear" && ev.Source != "compact" {
@@ -210,29 +213,53 @@ func (s *Supervisor) heardClear(ev HookEvent, t *track, located bool, now time.T
 	} else {
 		t.clearStart = now
 	}
-	me := s.others[ev.SessionID]
-	var match *other
-	var latest time.Time
+	if started {
+		me := s.others[ev.SessionID]
+		if from := latestEnd(s.waitingHalves(t, now, true), me); from != nil {
+			s.link(from, me)
+		}
+	}
+	// Ends that now have one start to take, until none is left.
+	for {
+		ends, starts := s.waitingHalves(t, now, true), s.waitingHalves(t, now, false)
+		ends = slices.DeleteFunc(ends, func(o *other) bool { return len(without(starts, o)) != 1 })
+		from := latestEnd(ends, nil)
+		if from == nil {
+			return true // a half is kept in the board file too
+		}
+		s.link(from, without(starts, from)[0])
+	}
+}
+
+// waitingHalves is the outside rows of t's pane with a half of a /clear still to pair, heard within
+// clearGap: their ends, or their starts. Called with s.mu held.
+func (s *Supervisor) waitingHalves(t *track, now time.Time, ends bool) []*other {
+	var out []*other
 	for _, o := range s.others {
-		if o == me || o.owned || o.t.pane != t.pane || o.t.server != t.server {
-			continue
+		half := o.t.clearStart
+		if ends {
+			half = o.t.clearEnd
 		}
-		half := o.t.clearEnd
-		if ended {
-			half = o.t.clearStart
-		}
-		if !half.IsZero() && now.Sub(half) <= clearGap && (match == nil || half.After(latest)) {
-			match, latest = o, half
+		if !o.owned && o.t.pane == t.pane && o.t.server == t.server && !half.IsZero() && now.Sub(half) <= clearGap {
+			out = append(out, o)
 		}
 	}
-	switch {
-	case match == nil:
-	case ended:
-		s.link(me, match)
-	default:
-		s.link(match, me)
+	return out
+}
+
+// latestEnd is the row of l, other than not, whose end came last; nil if there is none.
+func latestEnd(l []*other, not *other) (latest *other) {
+	for _, o := range without(l, not) {
+		if latest == nil || o.t.clearEnd.After(latest.t.clearEnd) {
+			latest = o
+		}
 	}
-	return true // a half is kept in the board file too
+	return latest
+}
+
+// without is l without the row not.
+func without(l []*other, not *other) []*other {
+	return slices.DeleteFunc(slices.Clone(l), func(o *other) bool { return o == not })
 }
 
 // link records that /clear ended from and started to, using up both halves. Every row of a chain
