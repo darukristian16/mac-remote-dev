@@ -106,6 +106,8 @@ test('a tapped notification opens the session it is about, with the app closed o
   await expect(page.locator('.term')).toContainText('Claude stand-in ready');
   await expect(tab(page, 'Sessions')).toHaveAttribute('aria-current', 'page');
   expect(new URL(page.url()).search).toBe('');
+  // Nothing visited before it loaded the Projects, and the folder is still written from ~.
+  await expect(page.locator('header.appbar')).toContainText('~/dev/projects/app');
 
   // Open: it sends the address to the page instead.
   await tab(page, 'Home').click();

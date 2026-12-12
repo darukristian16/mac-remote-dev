@@ -464,6 +464,9 @@ export function SessionScreen({ id, seen = [] }: { id: string; seen?: string[] }
   const [state, setState] = useState<TerminalState>('connecting');
   const [why, setWhy] = useState('');
   const onState = (s: TerminalState, reason?: string) => { setState(s); setWhy(reason ?? ''); };
+  // Its folder and name come from the Projects list, which a tapped notification has not loaded yet.
+  useStore(projectList);
+  useEffect(() => { if (!projectList.value) void loadProjects(); }, []);
   // The session as last seen, so an ended one keeps its Project's name in the app bar.
   const last = useRef<Session | undefined>(undefined);
   const row = list?.find((s) => s.id === id);
