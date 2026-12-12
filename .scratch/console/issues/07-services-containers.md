@@ -14,4 +14,4 @@
 
 Spec: `.scratch/console/SPEC.md`.
 
-**Notes (2026-12-12):** differs from the text above in two places. Restart all skips Stopped containers, or one-time jobs would run again (owner approved). A failed action shows Docker's reason; the way to the logs comes with issue 08. An extra status, Exited (n), is for a container that failed while the Console was not watching. Docker keeps under a minute of events on this Host (health checks fill it), so why a container ended is kept in `services.json`. Crashed and Unhealthy notifications (issue 17) are sent.
+**Notes (2026-12-12):** differs from the text above in two places. Restart all restarts only containers that are up, or one-time jobs would run again (owner approved skipping stopped ones; failed ones are skipped too). A failed action shows Docker's reason; the way to the logs comes with issue 08. An extra status, Exited (n), is for a container that failed while the Console was not watching. Docker keeps under a minute of events on this Host (health checks fill it), so why a container ended is kept in `services.json`. Crashed and Unhealthy notifications (issue 17) are sent.

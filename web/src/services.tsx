@@ -3,9 +3,10 @@
  * Start, Stop and Restart.
  */
 import { useEffect } from 'preact/hooks';
-import { Boxes, Play, RotateCcw, Square } from 'lucide-preact';
+import { Boxes, Container, Play, RotateCw, Square } from 'lucide-preact';
 import { get, link, post, servicesChanged } from './api';
 import { push } from './nav';
+import { useMinuteTick } from './sessions';
 import { Store, useStore } from './store';
 import { AppBar } from './ui/AppBar';
 import { FieldError } from './ui/Field';
@@ -14,13 +15,13 @@ import { Empty, Page, Section } from './ui/Page';
 import { SkeletonRows } from './ui/SkeletonRows';
 import { StatusShape, type Status as Shape } from './ui/StatusShape';
 import { ago } from './ui/time';
-import { showToast } from './ui/Toast';
+import { hideToast, showToast } from './ui/Toast';
 import { useHostReachable } from './ui/UnreachableBanner';
 
 export interface Service {
   id: string; name: string; group: string; up?: boolean;
   status: 'running' | 'unhealthy' | 'crashed' | 'exited' | 'stopped';
-  exit_code?: number; since?: string; port?: number;
+  exit_code?: number; since?: string; port?: number; paused?: boolean;
 }
 export interface ServiceList { groups: { name: string; services: Service[] }[]; error?: string }
 
@@ -35,9 +36,15 @@ type Action = 'start' | 'stop' | 'restart';
 const DONE: Record<Action, string> = { start: 'started', stop: 'stopped', restart: 'restarted' };
 const DOING: Record<Action, string> = { start: 'Starting', stop: 'Stopping', restart: 'Restarting' };
 
+const statusOf = (l: ServiceList | null) => new Map(l?.groups.flatMap((g) => g.services.map((x) => [x.id, x.status] as const)));
+
 export async function loadServices() {
   try {
-    serviceList.set(await get<ServiceList>('/api/services'));
+    const next = await get<ServiceList>('/api/services');
+    // A failure shown under a container is about the state it was in: a new state clears it.
+    const was = statusOf(serviceList.value), is = statusOf(next);
+    failures.update((f) => Object.fromEntries(Object.entries(f).filter(([key]) => was.get(key) === is.get(key))));
+    serviceList.set(next);
     loadError.set('');
   } catch (e) {
     loadError.set((e as Error).message);
@@ -55,6 +62,7 @@ function useServices(): ServiceList | null {
 /** Does one action, once at a time per key; says what was done, or keeps why not. */
 async function run(key: string, action: Action, path: string, body: unknown, done: string, undo?: () => void) {
   if (busy.value[key]) return;
+  hideToast();
   busy.update((b) => ({ ...b, [key]: action }));
   failures.update(({ [key]: _, ...rest }) => rest);
   try {
@@ -89,6 +97,7 @@ function since(iso: string): string {
 /** What goes with the word: how long it has been up, or how and when it ended. */
 function detail(x: Service): string {
   const t = x.since ? since(x.since) : '';
+  if (x.paused) return 'Paused';
   if (x.status === 'running' || x.status === 'unhealthy') return t && `up ${t.replace(' ago', '')}`;
   if (x.status === 'crashed') return [x.exit_code ? `exit ${x.exit_code}` : '', x.up ? 'restarting' : t].filter(Boolean).join(' · ');
   return t;
@@ -107,7 +116,8 @@ function ActionButton({ doing, busyWord, class: cls, disabled, onClick, label, c
 
 function ServiceRow({ x }: { x: Service }) {
   const online = useHostReachable();
-  const doing = useStore(busy)[x.id];
+  const all = useStore(busy);
+  const doing = all[x.id] ?? all[`group:${x.group}`];
   const why = useStore(failures)[x.id];
   const d = detail(x);
   return (
@@ -121,7 +131,7 @@ function ServiceRow({ x }: { x: Service }) {
       </button>
       {x.status === 'crashed' && (
         <span class="row-trail">
-          <ActionButton class="btn btn-primary" doing={!!doing} busyWord={DOING[doing ?? 'restart']} disabled={!online}
+          <ActionButton class="btn btn-primary" doing={!!doing} busyWord={`${DOING[doing ?? 'restart']} ${x.name}`} disabled={!online}
             label={`Restart ${x.name}`} onClick={() => act(x, 'restart')}>Restart</ActionButton>
         </span>
       )}
@@ -135,12 +145,12 @@ function Group({ name, services }: { name: string; services: Service[] }) {
   const key = `group:${name}`;
   const doing = useStore(busy)[key];
   const why = useStore(failures)[key];
-  // The same ones the Host restarts: a stopped container stays stopped.
-  const n = services.filter((x) => x.status !== 'stopped').length;
+  // The same ones the Host restarts: what is down stays down, and Other is not a stack.
+  const n = name === 'Other' ? 0 : services.filter((x) => x.up).length;
   const title = name === 'Other' ? name : `${name} · Compose`;
   return (
     <Section title={title} action={n > 1 && (
-      <ActionButton class="btn" doing={!!doing} busyWord="Restarting" disabled={!online} label={`Restart all in ${name}`}
+      <ActionButton class="btn" doing={!!doing} busyWord={`Restarting ${name}`} disabled={!online} label={`Restart all in ${name}`}
         onClick={() => void run(key, 'restart', '/api/services/group', { group: name }, `Restarted ${n} containers in ${name}`)}>
         Restart all
       </ActionButton>
@@ -153,6 +163,7 @@ function Group({ name, services }: { name: string; services: Service[] }) {
 
 export function Services() {
   const list = useServices();
+  useMinuteTick();
   const err = useStore(loadError);
   const crashed = list?.groups.flatMap((g) => g.services).filter((x) => x.status === 'crashed').length ?? 0;
   const bar = <AppBar title="Services" actions={crashed > 0 && <span class="pill"><StatusShape status="failed" />{crashed} crashed</span>} />;
@@ -168,15 +179,19 @@ export function Services() {
 
 export function ServiceScreen({ id }: { id: string }) {
   const list = useServices();
+  const err = useStore(loadError);
   const online = useHostReachable();
-  const doing = useStore(busy)[id];
+  useMinuteTick();
+  const all = useStore(busy);
   const why = useStore(failures)[id];
   const x = list?.groups.flatMap((g) => g.services).find((s) => s.id === id);
+  const doing = all[id] ?? (x && all[`group:${x.group}`]);
   if (!x) {
     return (
       <Page bar={<AppBar pushed title="Container" />}>
-        {!list ? <SkeletonRows rows={2} />
-          : <Empty icon={Boxes} title="This container is gone" body="It was removed or made again. Go Back to see what is there now." />}
+        {!list ? (err ? <Section><p class="card">{err}</p></Section> : <SkeletonRows rows={2} />)
+          : list.error ? <Empty icon={Container} title="Docker is not answering" body={list.error.replace(/^Docker is not answering on the Host: /, '')} />
+          : <Empty icon={Container} title="This container is gone" body="It was removed or made again. Go Back to see what is there now." />}
       </Page>
     );
   }
@@ -185,8 +200,8 @@ export function ServiceScreen({ id }: { id: string }) {
   return (
     <Page bar={<AppBar pushed title={x.name} sub={x.group === 'Other' ? 'Not in a Compose project' : `${x.group} · Compose`} />}
       action={(
-        <ActionButton class={`btn${x.status === 'crashed' ? ' btn-primary' : ''}`} doing={doing === 'restart'} busyWord="Restarting"
-          disabled={!online || !!doing} onClick={() => act(x, 'restart')}><Icon of={RotateCcw} />Restart</ActionButton>
+        <ActionButton class={`btn${x.status === 'crashed' ? ' btn-primary' : ''}`} doing={doing === 'restart'} busyWord={`Restarting ${x.name}`}
+          disabled={!online || !!doing} onClick={() => act(x, 'restart')}><Icon of={RotateCw} />Restart</ActionButton>
       )}>
       <Section>
         <div class="card">
@@ -194,10 +209,10 @@ export function ServiceScreen({ id }: { id: string }) {
           {x.port ? <div class="kv"><span>Port</span><span class="mono">:{x.port}</span></div> : null}
           {why && <FieldError reason={why} />}
           {up ? (
-            <ActionButton class="btn btn-block" doing={doing === 'stop'} busyWord="Stopping" disabled={!online || !!doing}
+            <ActionButton class="btn btn-block" doing={doing === 'stop'} busyWord={`Stopping ${x.name}`} disabled={!online || !!doing}
               onClick={() => act(x, 'stop')}><Icon of={Square} />Stop</ActionButton>
           ) : (
-            <ActionButton class="btn btn-block" doing={doing === 'start'} busyWord="Starting" disabled={!online || !!doing}
+            <ActionButton class="btn btn-block" doing={doing === 'start'} busyWord={`Starting ${x.name}`} disabled={!online || !!doing}
               onClick={() => act(x, 'start')}><Icon of={Play} />Start</ActionButton>
           )}
         </div>

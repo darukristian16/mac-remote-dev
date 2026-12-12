@@ -255,9 +255,9 @@ func TestServiceActions(t *testing.T) {
 	post("/api/services/"+id('a')+"/restart", map[string]any{}, http.StatusOK)
 	post("/api/services/"+id('a')+"/stop", map[string]any{}, http.StatusOK)
 	post("/api/services/"+id('a')+"/start", map[string]any{}, http.StatusOK)
-	// Restart all leaves the stopped one-time job alone.
+	// Restart all restarts what is up: neither the stopped job nor the one that is down.
 	post("/api/services/group", map[string]string{"group": "shop"}, http.StatusOK)
-	want := []string{"restart " + id('a'), "restart " + id('a') + " " + id('b')}
+	want := []string{"restart " + id('a'), "restart " + id('a')}
 	if got := ran("restart"); !slices.Equal(got, want) {
 		t.Fatalf("restart ran %v, want %v", got, want)
 	}
@@ -296,4 +296,71 @@ func TestDockerNotRunningSaysSo(t *testing.T) {
 	if !strings.Contains(l.Error, "Cannot connect") || len(l.Groups) != 0 {
 		t.Fatalf("%+v", l)
 	}
+}
+
+// Docker restarts a crashed container within a tenth of a second, so it is often running again by the
+// time the list is read.
+func TestACrashThatDockerRestartsAtOnceIsStillACrash(t *testing.T) {
+	f := pushfake.New(t)
+	c := servicesConsole(t, shop, testkit.Options{Push: f})
+	b := subscribed(t, c, f)
+	waitStatuses(t, c, "shop/api=running", "shop/migrate=stopped", "shop/search=running", "Other/loner=stopped")
+	emit(t, c.Fakes, "die", id('a'), map[string]string{"exitCode": "7"})
+	emit(t, c.Fakes, "start", id('a'), nil)
+	waitStatuses(t, c, "shop/api=crashed", "shop/migrate=stopped", "shop/search=running", "Other/loner=stopped")
+	if got := b.Received(t).Message; got.Title != "api · Crashed" {
+		t.Fatalf("%+v", got)
+	}
+	// A restart that was asked for is not one.
+	emit(t, c.Fakes, "kill", id('b'), map[string]string{"signal": "15"})
+	emit(t, c.Fakes, "die", id('b'), map[string]string{"exitCode": "143"})
+	emit(t, c.Fakes, "start", id('b'), nil)
+	b.Nothing(t)
+}
+
+func TestRestartAllLeavesEverythingThatIsDown(t *testing.T) {
+	down := with(shop, "migrate", func(b *box) { b.exit = 1 }) // a one-time job that failed
+	down = with(down, "loner", func(b *box) { b.project, b.status = "shop", "exited" })
+	c := servicesConsole(t, down, testkit.Options{})
+	waitStatuses(t, c, "shop/api=running", "shop/loner=stopped", "shop/migrate=exited", "shop/search=running")
+	res := c.Post(t, testkit.Phone, "/api/services/group", map[string]string{"group": "shop"})
+	res.Body.Close()
+	var got []string
+	for _, x := range c.Fakes.Calls("docker") {
+		if x.Args[0] == "restart" {
+			got = x.Args
+		}
+	}
+	if want := []string{"restart", id('a'), id('b')}; !slices.Equal(got, want) {
+		t.Fatalf("restart ran %v, want %v", got, want)
+	}
+}
+
+func TestContainersOfNoProjectHaveNoRestartAll(t *testing.T) {
+	c := servicesConsole(t, []box{{id: id('a'), name: "one", status: "running"}, {id: id('b'), name: "two", status: "running"}}, testkit.Options{})
+	waitStatuses(t, c, "Other/one=running", "Other/two=running")
+	res := c.Post(t, testkit.Phone, "/api/services/group", map[string]string{"group": "Other"})
+	res.Body.Close()
+	if res.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("%d", res.StatusCode)
+	}
+}
+
+// A restart that kills the container and cannot start it again leaves it crashed, not "stopped on request".
+func TestAFailedRestartIsNotARequestedStop(t *testing.T) {
+	c := servicesConsole(t, shop, testkit.Options{})
+	waitStatuses(t, c, "shop/api=running", "shop/migrate=stopped", "shop/search=running", "Other/loner=stopped")
+	down := with(shop, "api", func(b *box) { b.status, b.health, b.exit = "exited", "", 137 })
+	docker(t, c.Fakes, down, testkit.Rule{Args: []string{"restart"}, Stderr: "Error response from daemon: port is already allocated\n", Exit: 1, DelayMS: 600})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		res := c.Post(t, testkit.Phone, "/api/services/"+id('a')+"/restart", map[string]any{})
+		res.Body.Close()
+	}()
+	time.Sleep(200 * time.Millisecond) // while docker is at it
+	emit(t, c.Fakes, "kill", id('a'), map[string]string{"signal": "15"})
+	emit(t, c.Fakes, "die", id('a'), map[string]string{"exitCode": "137"})
+	<-done
+	waitStatuses(t, c, "shop/api=crashed", "shop/migrate=stopped", "shop/search=running", "Other/loner=stopped")
 }

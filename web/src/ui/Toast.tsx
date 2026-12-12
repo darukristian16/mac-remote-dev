@@ -9,6 +9,12 @@ export interface Toast { message: string; action?: { label: string; run: () => v
 const toast = new Store<Toast | null>(null);
 let timer = 0;
 
+/** Takes the toast away: what it offered to undo is no longer the last thing done. */
+export function hideToast() {
+  clearTimeout(timer);
+  toast.set(null);
+}
+
 export function showToast(t: Toast) {
   clearTimeout(timer);
   toast.set(t);

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/darukristian16/mac-remote-dev/internal/caller"
 	"github.com/darukristian16/mac-remote-dev/internal/push"
@@ -59,10 +60,13 @@ func (n *Notices) Service(e services.Event) { n.send(serviceNotice(e)) }
 
 func serviceNotice(e services.Event) push.Message {
 	word, body := "Unhealthy", e.Group
+	if body == services.Other {
+		body = ""
+	}
 	if e.Status == services.Crashed {
 		word = "Crashed"
 		if e.ExitCode != 0 {
-			body += " · exit " + strconv.Itoa(e.ExitCode)
+			body = strings.TrimPrefix(body+" · exit "+strconv.Itoa(e.ExitCode), " · ")
 		}
 	}
 	tag := e.ID

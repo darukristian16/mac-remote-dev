@@ -46,6 +46,8 @@ type Service struct {
 	Since time.Time `json:"since,omitzero"`
 	// Port is its first published TCP port on the Host.
 	Port int `json:"port,omitempty"`
+	// Paused is set while its processes are frozen (`docker pause`).
+	Paused bool `json:"paused,omitempty"`
 }
 
 // Group is the containers of one Compose project; those of none are in Other.
@@ -101,6 +103,7 @@ type Watcher struct {
 	asked  map[string]bool // told to stop since its last start
 	died   map[string]bool // a die was seen since its last start
 	signal map[string]string
+	fell   map[string]time.Time // when it last died without being asked to, with a failing code
 	told   map[string]Status    // the bad status already reported
 	bad    map[string]time.Time // when it was last Crashed or Unhealthy
 	poke   chan struct{}
@@ -120,7 +123,7 @@ func New(o Options) *Watcher {
 		o.Now = time.Now
 	}
 	w := &Watcher{o: o, causes: map[string]cause{}, asked: map[string]bool{}, died: map[string]bool{},
-		signal: map[string]string{}, told: map[string]Status{}, bad: map[string]time.Time{}, poke: make(chan struct{}, 1),
+		signal: map[string]string{}, fell: map[string]time.Time{}, told: map[string]Status{}, bad: map[string]time.Time{}, poke: make(chan struct{}, 1),
 		snap: Snapshot{Groups: []Group{}}}
 	if o.State != "" {
 		if b, err := os.ReadFile(o.State); err == nil {
@@ -188,6 +191,9 @@ func (w *Watcher) follow(ctx context.Context) {
 			for sc.Scan() {
 				w.heard(sc.Bytes())
 			}
+			if sc.Err() != nil {
+				_ = cmd.Process.Kill() // a line too long to read: start the stream again
+			}
 			_ = cmd.Wait()
 		}
 		if time.Since(began) > time.Minute {
@@ -223,13 +229,19 @@ func (w *Watcher) heard(line []byte) {
 		delete(w.causes, id)
 	case "stop":
 		w.asked[id] = true
+		delete(w.fell, id)
 	case "kill":
 		// Only a signal that ends a container is a request to stop: `docker kill -s HUP` reloads it.
 		if stops(e.Actor.Attributes["signal"], w.signal[id]) {
 			w.asked[id] = true
+			delete(w.fell, id)
 		}
 	case "die":
 		w.died[id] = true
+		// Kept past the next start: a restart policy has it running again within a tenth of a second.
+		if code := e.Actor.Attributes["exitCode"]; !w.asked[id] && code != "" && code != "0" {
+			w.fell[id] = w.o.Now()
+		}
 	case "destroy":
 		delete(w.asked, id)
 		delete(w.died, id)
@@ -237,6 +249,7 @@ func (w *Watcher) heard(line []byte) {
 		delete(w.told, id)
 		delete(w.bad, id)
 		delete(w.signal, id)
+		delete(w.fell, id)
 	case "create", "restart", "health_status", "pause", "unpause", "rename", "update":
 	default:
 		w.mu.Unlock()
@@ -333,6 +346,12 @@ func (w *Watcher) refresh(ctx context.Context) {
 		next.Error = "Docker is not answering on the Host: " + err.Error()
 	} else {
 		byGroup := map[string][]Service{}
+		// Containers removed while the Console was off leave nothing to remember.
+		for id := range w.causes {
+			if !slices.ContainsFunc(l, func(c inspected) bool { return c.ID == id }) {
+				delete(w.causes, id)
+			}
+		}
 		for _, c := range l {
 			x, recorded := w.judge(c, now)
 			changedCause = changedCause || recorded
@@ -382,6 +401,9 @@ func (w *Watcher) refresh(ctx context.Context) {
 	}
 }
 
+// restartShows is how long a container that crashed and was restarted at once still shows Crashed.
+const restartShows = 10 * time.Second
+
 // judge gives c as the page shows it, and whether why it ended was newly recorded. Called with w.mu held.
 func (w *Watcher) judge(c inspected, now time.Time) (x Service, recorded bool) {
 	name := strings.TrimPrefix(c.Name, "/")
@@ -397,20 +419,20 @@ func (w *Watcher) judge(c inspected, now time.Time) (x Service, recorded bool) {
 	}
 	w.signal[c.ID] = c.Config.StopSignal
 	x.Port = port(c)
-	x.Up = c.State.Status == "running" || c.State.Status == "restarting"
+	x.Up = c.State.Status == "running" || c.State.Status == "restarting" || c.State.Status == "paused"
 	switch c.State.Status {
 	case "running":
 		switch {
 		case c.State.Health != nil && c.State.Health.Status == "unhealthy":
 			x.Status = Unhealthy
-		// Between two tries of a restart loop it runs for a moment.
-		case c.RestartCount > 0 && w.told[c.ID] == Crashed && now.Sub(c.State.StartedAt) < 10*time.Second:
+		// It died unasked a moment ago and Docker has already started it again.
+		case !w.fell[c.ID].IsZero() && now.Sub(w.fell[c.ID]) < restartShows:
 			x.Status = Crashed
 		}
 	case "restarting":
 		x.Status, x.ExitCode = Crashed, c.State.ExitCode
 	case "paused", "created", "removing":
-		x.Status = Stopped
+		x.Status, x.Paused = Stopped, c.State.Status == "paused"
 		if c.State.Status == "created" {
 			x.Since = time.Time{}
 		}
@@ -494,12 +516,15 @@ func (w *Watcher) Do(ctx context.Context, action, id string) error {
 	return w.act(ctx, action, id)
 }
 
-// RestartGroup restarts the group's containers that are meant to be up. A stopped one is left alone:
-// among them are one-time jobs, such as a migration, that a restart would run again.
+// RestartGroup restarts the group's containers that are up. One that is down is left so: among them
+// are one-time jobs, such as a migration, whether they succeeded or failed.
 func (w *Watcher) RestartGroup(ctx context.Context, group string) error {
+	if group == Other {
+		return Refused("Containers of no Compose project are restarted one at a time.")
+	}
 	var ids []string
 	for _, s := range w.all() {
-		if s.Group == group && s.Status != Stopped {
+		if s.Group == group && s.Up {
 			ids = append(ids, s.ID)
 		}
 	}
@@ -527,6 +552,15 @@ func (w *Watcher) act(ctx context.Context, action string, ids ...string) error {
 		w.mu.Unlock()
 	}
 	_, err := w.docker(ctx, actionTimeout, append([]string{action}, ids...)...)
+	if err != nil && action != "start" {
+		// What it took down it did not mean to leave down: that is no requested stop.
+		w.mu.Lock()
+		for _, id := range ids {
+			delete(w.asked, id)
+			delete(w.causes, id)
+		}
+		w.mu.Unlock()
+	}
 	w.refresh(ctx)
 	if err != nil {
 		return Refused(fmt.Sprintf("Docker could not %s it: %v", action, err))
