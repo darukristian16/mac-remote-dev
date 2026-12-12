@@ -71,7 +71,7 @@ The Console's Sessions tab: every Claude session on the Host grouped by Session 
 _Avoid_: dashboard, task list, queue
 
 **Terminal screen**:
-The Console screen that shows one Claude session as a terminal (one the Console started, or one running in the owner's own tmux), with a key bar and a composer for typing on the Phone. It is for Claude, never a bare shell or another pane: it ends when Claude does. In the owner's tmux, Claude's exit hook ends it at once and a check every 0.2 s is the backstop, so a shell Claude was typed into can receive keys for up to about 0.2 s after a Claude that was killed or crashed, and another pane of Claude's window can show for as long after the owner makes it the active one.
+The Console screen that shows one Claude session as a terminal (one the Console started, or one running in the owner's own tmux), with a key bar and a composer for typing on the Phone. It is for Claude, never a bare shell or another pane: it ends when Claude does. In the owner's tmux, Claude's exit hook ends it at once and a check every 0.2 s is the backstop, so a shell Claude was typed into can receive keys for up to about 0.2 s after a Claude that was killed or crashed, and another pane can show for as long after the owner splits Claude's window or swaps another window into its place.
 _Avoid_: console (that is the whole product), shell, web terminal
 
 **Check-and-steer**:

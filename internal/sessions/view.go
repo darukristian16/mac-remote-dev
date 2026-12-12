@@ -6,8 +6,8 @@ package sessions
 // locked (no prefix, no root table), so a binding in the owner's tmux.conf cannot move it, and keys
 // reach Claude unchanged. The current window is per session, so nothing on the owner's side is
 // selected or moved. What the owner does can still change what the view shows: the view goes at once
-// when Claude's window closes (its own hook), and within ViewPoll when its active pane is no longer
-// Claude's (a split, another pane selected, a window swapped in). Measured on tmux 3.8.
+// when Claude's window closes (its own hook), and within ViewPoll when it shows more than Claude's
+// pane (a split, another pane selected, a window swapped in). Measured on tmux 3.8.
 
 import (
 	"context"
@@ -110,9 +110,9 @@ const (
 	// ClaudeLeft: its pane is gone, dead or back at a shell, Claude's session ended other than by
 	// /clear, or the session moved to another pane.
 	ClaudeLeft ViewEnd = iota
-	// NotClaudeOnly: another pane became the view's active one (the owner split Claude's window,
-	// selected another pane of it, or swapped another window into its place). Claude may still run:
-	// a new Open is judged again.
+	// NotClaudeOnly: the view showed more than Claude's pane: its window has another pane, or another
+	// pane is its active one (the owner split Claude's window, selected another pane of it, or swapped
+	// another window into its place). Claude may still run: a new Open is judged again.
 	NotClaudeOnly
 	// ConsoleOff: the Console turned off. Claude runs on in the owner's tmux.
 	ConsoleOff
@@ -158,7 +158,7 @@ func (u *viewUse) leave(why ViewEnd) {
 // checks the pane again, makes the view (or counts one more user of it) and returns it with a
 // channel that is closed when the view is closed under its users; View.Ended says why. That is when
 // Claude has left (the pane is gone, dead or back at a shell, or a SessionEnd other than /clear's
-// came from it), when the view's active pane is no longer Claude's, or when the Console turns off.
+// came from it), when the view shows more than Claude's pane, or when the Console turns off.
 // /clear's SessionEnd does not close it: /clear starts the next session in the same pane. Each
 // OpenView needs one CloseView. ctx bounds the open; once the contexts of all of a view's users have
 // ended, nobody watches it any more.
@@ -517,7 +517,7 @@ func (s *Supervisor) watchView(ctx context.Context, u *viewUse, done chan struct
 }
 
 // viewCheck reports whether u's view must close, and why. One tmux command reads what the view shows:
-// its active pane must be Claude's, alive and not at a shell. A view that is not there (its last
+// Claude's pane alone in its window, alive and not at a shell. A view that is not there (its last
 // client left; tmux removed it with Claude's window) is judged by Claude's pane. The session's
 // status is not asked: /clear ends one session and starts the next in the same pane, and the view
 // stays for it.
@@ -529,12 +529,13 @@ func (s *Supervisor) viewCheck(ctx context.Context, u *viewUse) (bool, ViewEnd) 
 		return false, ClaudeLeft // not ours to run any more; the board says so, and the view is swept later
 	}
 	out, err := s.tmuxOn(ctx, u.v.Server, "display-message", "-p", "-t", "="+u.v.Name+":",
-		"#{session_name}\t#{"+tagView+"}\t#{pane_id}\t#{pane_dead}\t#{pane_current_command}")
-	if f := strings.Split(strings.TrimRight(out, "\r\n"), "\t"); err == nil && len(f) == 5 && f[0] == u.v.Name && f[1] != "" {
+		"#{session_name}\t#{"+tagView+"}\t#{pane_id}\t#{window_panes}\t#{pane_dead}\t#{pane_current_command}")
+	if f := strings.Split(strings.TrimRight(out, "\r\n"), "\t"); err == nil && len(f) == 6 && f[0] == u.v.Name && f[1] != "" {
+		pane, panes, dead, cmd := f[2], f[3], f[4], f[5]
 		switch {
-		case f[2] != u.pane:
+		case pane != u.pane || panes != "1":
 			return true, NotClaudeOnly
-		case f[3] == "1" || atShell(f[4]):
+		case dead == "1" || atShell(cmd):
 			return true, ClaudeLeft
 		}
 		return false, ClaudeLeft

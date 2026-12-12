@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -239,6 +240,39 @@ func attach(t *testing.T, sock, name string) term {
 	go func() { _, _ = io.Copy(io.Discard, f) }()
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait(); _ = f.Close() })
 	return term{cmd: cmd, pty: f}
+}
+
+// attachSeeing is attach that keeps what the terminal was sent; seen reads it so far.
+func attachSeeing(t *testing.T, sock, name string) (seen func() string) {
+	t.Helper()
+	real, _ := exec.LookPath("tmux")
+	cmd := exec.Command(real, "-S", sock, "attach-session", "-t", "="+name)
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(e, "TMUX=") && !strings.HasPrefix(e, "TMUX_PANE=") && !strings.HasPrefix(e, "TERM=") {
+			cmd.Env = append(cmd.Env, e)
+		}
+	}
+	cmd.Env = append(cmd.Env, "TERM=xterm-256color")
+	f, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 29, Cols: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var b strings.Builder
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := f.Read(buf)
+			mu.Lock()
+			b.Write(buf[:n])
+			mu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait(); _ = f.Close() })
+	return func() string { mu.Lock(); defer mu.Unlock(); return b.String() }
 }
 
 // press writes keys as one burst, as a terminal sends one key, and gives tmux time to act on them.
@@ -1132,13 +1166,16 @@ func closesSoon(t *testing.T, s *Supervisor, run func(args ...string) string, v 
 	}
 }
 
-// C1: the view shows only Claude's pane. When another pane of its window becomes the active one (the
-// owner splits Claude's window, clicks another pane of it, or swaps another window into its place), the
-// Phone's keys would go there: the view closes within a poll.
+// C1: the view shows only Claude's pane. When another pane shares its window or becomes the active one
+// (the owner splits Claude's window, clicks another pane of it, or swaps another window into its place),
+// the Phone would show it, and keys could go there: the view closes within a poll.
 func TestViewClosesWhenItsActivePaneIsNotClaudes(t *testing.T) {
 	for name, act := range map[string]func(run func(args ...string) string, pane string){
 		"split": func(run func(args ...string) string, pane string) {
 			run("split-window", "-t", pane, "sleep 600") // the new pane is the active one
+		},
+		"split, Claude still active": func(run func(args ...string) string, pane string) {
+			run("split-window", "-d", "-t", pane, "sleep 600") // drawn beside Claude on the Phone
 		},
 		"select-pane": func(run func(args ...string) string, pane string) {
 			other := run("split-window", "-d", "-t", pane, "-P", "-F", "#{pane_id}", "sleep 600")
@@ -1160,22 +1197,13 @@ func TestViewClosesWhenItsActivePaneIsNotClaudes(t *testing.T) {
 	}
 }
 
-// A split that leaves Claude's pane the active one keeps the view: Open allows that too.
-func TestViewStaysWhileClaudesPaneIsTheActiveOne(t *testing.T) {
-	s, run, pane, v, left := openOn(t, "sleep 600")
-	run("split-window", "-d", "-t", pane, "sleep 600")
-	time.Sleep(5 * s.o.ViewPoll)
-	if isClosed(left) || !hasSession(run, v.Name) {
-		t.Fatal("closed while Claude's pane was the active one")
-	}
-}
-
 // I1: when Claude's window closes, a grouped session moves to another of the owner's windows. The view
 // goes at once instead, by its own hook, before any poll; nothing the owner does elsewhere fires it.
 func TestViewGoesWithClaudesWindowAtOnce(t *testing.T) {
 	sock, run := newServer(t)
 	pane := ownerSession(run, "sleep 600")
-	run("new-window", "-d", "-t", "odoo-dev:", "-n", "third", "sleep 600")
+	// The owner's other windows show a mark: the Phone must never draw one.
+	run("new-window", "-d", "-t", "odoo-dev:", "-n", "third", "sh -c 'echo OWNER-W1; exec sleep 600'")
 	s, _ := viewSupervisor(t)
 	quietWatcher(s)
 	hookFrom(t, s, sock, pane)
@@ -1183,16 +1211,15 @@ func TestViewGoesWithClaudesWindowAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := attach(t, sock, v.Name)
+	drawn := attachSeeing(t, sock, v.Name)
 	eventually(t, 3*time.Second, "view attached", func() bool { return attached(run, v.Name) })
-	_ = c
 
 	// What the owner does elsewhere leaves the view.
 	run("select-window", "-t", "=odoo-dev:third")
 	run("select-window", "-t", "=odoo-dev:shell")
 	run("split-window", "-d", "-t", "=odoo-dev:shell", "sleep 600")
 	run("select-pane", "-t", "=odoo-dev:shell.1")
-	run("new-window", "-d", "-t", "odoo-dev:", "sleep 600")
+	run("new-window", "-d", "-t", "odoo-dev:", "sh -c 'echo OWNER-W2; exec sleep 600'")
 	run("resize-window", "-t", "=odoo-dev:claude", "-x", "60", "-y", "20")
 	run("set-option", "-g", "renumber-windows", "on")
 	run("kill-window", "-t", "=odoo-dev:shell") // a lower window: the others are renumbered
@@ -1209,6 +1236,10 @@ func TestViewGoesWithClaudesWindowAtOnce(t *testing.T) {
 	eventually(t, 500*time.Millisecond, "the view went with Claude's window", func() bool { return !hasSession(run, v.Name) })
 	if !hasSession(run, "odoo-dev") {
 		t.Fatal("the owner's session went")
+	}
+	time.Sleep(300 * time.Millisecond) // whatever the client was sent has arrived
+	if got := drawn(); strings.Contains(got, "OWNER-W") {
+		t.Fatalf("the Phone was shown another of the owner's windows:\n%q", got)
 	}
 	if got := run("show-hooks", "-t", "=odoo-dev:"); strings.Contains(got, "kill-session") {
 		t.Fatalf("a hook was left on the owner's session:\n%s", got)

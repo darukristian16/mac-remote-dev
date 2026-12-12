@@ -159,8 +159,8 @@ func (s *Supervisor) refusal(server string, f paneFacts) string {
 		return whyLeft
 	case strings.HasPrefix(f.Session, Prefix):
 		return whyConsole
-	case f.Panes > 1 && !f.Active:
-		return whyShared
+	case f.Panes > 1:
+		return whyShared // tmux would draw the other panes on the Phone beside Claude's
 	case f.View:
 		return whyConsoleView
 	}
