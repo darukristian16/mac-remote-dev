@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -587,10 +588,34 @@ func (s *srv) sessionTerminal(w http.ResponseWriter, r *http.Request) {
 	if !s.sessionsReady(w) {
 		return
 	}
-	x, ok := s.cfg.Sessions.Get(r.PathValue("id"))
-	if !ok {
-		writeErr(w, http.StatusNotFound, "This Claude session has ended.")
+	id := r.PathValue("id")
+	tmux := s.cfg.Programs[hostprog.Tmux]
+	if x, ok := s.cfg.Sessions.Get(id); ok {
+		terminal.Attach(w, r, tmux, "", x.Tmux, nil)
 		return
 	}
-	terminal.Attach(w, r, s.cfg.Programs[hostprog.Tmux], x.Tmux)
+	// Not one the Console runs: a session started in tmux elsewhere opens through a view. The view's
+	// watcher lives as long as the request's context, which a hijacked connection keeps until the
+	// handler returns.
+	v, left, err := s.cfg.Sessions.OpenView(r.Context(), id)
+	switch {
+	case errors.Is(err, sessions.ErrEnded):
+		writeErr(w, http.StatusNotFound, "This Claude session has ended.")
+		return
+	case errors.Is(err, sessions.ErrRefused):
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	case errors.Is(err, sessions.ErrOff):
+		writeErr(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, "The Claude session could not be opened. "+err.Error())
+		return
+	}
+	defer func() { // the one close for this open, whatever happens to the connection
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		defer cancel()
+		s.cfg.Sessions.CloseView(ctx, v)
+	}()
+	terminal.Attach(w, r, tmux, v.Server, v.Name, left)
 }

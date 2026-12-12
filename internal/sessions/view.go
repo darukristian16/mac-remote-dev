@@ -21,11 +21,17 @@ import (
 // worded for the board.
 var ErrRefused = errors.New("refused")
 
+// ErrEnded is matched by the refusal of an Open for an id that names no running outside session: it is
+// not on the board, Claude has left its pane, or the id cannot name a view.
+var ErrEnded = errors.New("ended")
+
 // refused is an ErrRefused whose text is only the reason.
 type refused string
 
-func (r refused) Error() string        { return string(r) }
-func (r refused) Is(target error) bool { return target == ErrRefused }
+func (r refused) Error() string { return string(r) }
+func (r refused) Is(target error) bool {
+	return target == ErrRefused || target == ErrEnded && (r == whyGone || r == whyLeft || r == whyBadID)
+}
 
 // Refusals of an Open that the board does not show.
 const (

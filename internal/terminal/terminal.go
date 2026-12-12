@@ -43,9 +43,11 @@ func size(m message) (*pty.Winsize, bool) {
 }
 
 // Attach upgrades the request and attaches it to the tmux session named target, using the tmux at
-// tmuxPath. The WebSocket accepts only the Console's own page: its Origin must be the request's Host
+// tmuxPath, on the tmux server at the socket path server ("" is the Console's own, with no -S). When
+// gone closes (Claude has left the pane), it stops attaching and closes the WebSocket with Ended; a
+// nil gone never fires. The WebSocket accepts only the Console's own page: its Origin must be the request's Host
 // (the library's default check), so another site open in the Phone's browser cannot attach.
-func Attach(w http.ResponseWriter, r *http.Request, tmuxPath, target string) {
+func Attach(w http.ResponseWriter, r *http.Request, tmuxPath, server, target string, gone <-chan struct{}) {
 	c, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return // Accept has replied
@@ -88,11 +90,24 @@ func Attach(w http.ResponseWriter, r *http.Request, tmuxPath, target string) {
 			first = &m
 		}
 	case <-time.After(SizeWait):
+	case <-gone:
+		_ = c.Close(Ended, "session ended")
+		return
 	case <-ctx.Done():
 		return
 	}
+	select {
+	case <-gone:
+		_ = c.Close(Ended, "session ended") // Claude left while the page was sizing: attach to nothing
+		return
+	default:
+	}
 
-	cmd := exec.Command(tmuxPath, "-u", "attach-session", "-t", "="+target)
+	args := []string{"-u"}
+	if server != "" {
+		args = append(args, "-S", server)
+	}
+	cmd := exec.Command(tmuxPath, append(args, "attach-session", "-t", "="+target)...)
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
 	f, err := pty.StartWithSize(cmd, start)
 	if err != nil {
@@ -153,6 +168,11 @@ func Attach(w http.ResponseWriter, r *http.Request, tmuxPath, target string) {
 	select {
 	case <-done:
 		// attach ended: the session is gone (or tmux refused); tell the page.
+		_ = cmd.Wait()
+		_ = c.Close(Ended, "session ended")
+	case <-gone:
+		stop()
+		<-done
 		_ = cmd.Wait()
 		_ = c.Close(Ended, "session ended")
 	case <-ctx.Done():
