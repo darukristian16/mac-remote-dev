@@ -364,3 +364,42 @@ func TestAFailedRestartIsNotARequestedStop(t *testing.T) {
 	<-done
 	waitStatuses(t, c, "shop/api=crashed", "shop/migrate=stopped", "shop/search=running", "Other/loner=stopped")
 }
+
+// A container that was down before a restart that fails is as it was: nothing took it down.
+func TestAFailedRestartOfAStoppedContainerLeavesItStopped(t *testing.T) {
+	c := servicesConsole(t, shop, testkit.Options{})
+	waitStatuses(t, c, "shop/api=running", "shop/migrate=stopped", "shop/search=running", "Other/loner=stopped")
+	down := with(shop, "api", func(b *box) { b.status, b.health, b.exit = "exited", "", 137 })
+	docker(t, c.Fakes, down, testkit.Rule{Args: []string{"restart"}, Stderr: "Error response from daemon: port is already allocated\n", Exit: 1})
+	emit(t, c.Fakes, "stop", id('a'), nil)
+	emit(t, c.Fakes, "die", id('a'), map[string]string{"exitCode": "137"})
+	waitStatuses(t, c, "shop/api=stopped", "shop/migrate=stopped", "shop/search=running", "Other/loner=stopped")
+	res := c.Post(t, testkit.Phone, "/api/services/"+id('a')+"/restart", map[string]any{})
+	res.Body.Close()
+	waitStatuses(t, c, "shop/api=stopped", "shop/migrate=stopped", "shop/search=running", "Other/loner=stopped")
+}
+
+// Restarting one that has just crashed ends the crash: it does not go on showing for its ten seconds.
+func TestARestartEndsACrashStillShowing(t *testing.T) {
+	c := servicesConsole(t, shop, testkit.Options{})
+	waitStatuses(t, c, "shop/api=running", "shop/migrate=stopped", "shop/search=running", "Other/loner=stopped")
+	emit(t, c.Fakes, "die", id('a'), map[string]string{"exitCode": "7"})
+	emit(t, c.Fakes, "start", id('a'), nil)
+	waitStatuses(t, c, "shop/api=crashed", "shop/migrate=stopped", "shop/search=running", "Other/loner=stopped")
+	res := c.Post(t, testkit.Phone, "/api/services/"+id('a')+"/restart", map[string]any{})
+	res.Body.Close()
+	waitStatuses(t, c, "shop/api=running", "shop/migrate=stopped", "shop/search=running", "Other/loner=stopped")
+}
+
+func TestAnActionWhileDockerIsDownSaysSo(t *testing.T) {
+	c := servicesConsole(t, shop, testkit.Options{})
+	waitStatuses(t, c, "shop/api=running", "shop/migrate=stopped", "shop/search=running", "Other/loner=stopped")
+	c.Fakes.Script("docker", testkit.Rule{Stderr: "Cannot connect to the Docker daemon\n", Exit: 1})
+	waitStatuses(t, c)
+	res := c.Post(t, testkit.Phone, "/api/services/"+id('a')+"/stop", map[string]any{})
+	var e struct{ Error string }
+	testkit.JSON(t, res, &e)
+	if res.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(e.Error, "Cannot connect") {
+		t.Fatalf("%d %q", res.StatusCode, e.Error)
+	}
+}

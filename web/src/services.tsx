@@ -36,7 +36,11 @@ type Action = 'start' | 'stop' | 'restart';
 const DONE: Record<Action, string> = { start: 'started', stop: 'stopped', restart: 'restarted' };
 const DOING: Record<Action, string> = { start: 'Starting', stop: 'Stopping', restart: 'Restarting' };
 
-const statusOf = (l: ServiceList | null) => new Map(l?.groups.flatMap((g) => g.services.map((x) => [x.id, x.status] as const)));
+/** The status of each container, and of each group as all of its containers'. */
+const statusOf = (l: ServiceList | null) => new Map(l?.groups.flatMap((g) => [
+  [`group:${g.name}`, g.services.map((x) => x.status).join()] as const,
+  ...g.services.map((x) => [x.id, x.status] as const),
+]));
 
 export async function loadServices() {
   try {
@@ -119,7 +123,7 @@ function ActionButton({ doing, busyWord, class: cls, disabled, onClick, label, c
 function ServiceRow({ x }: { x: Service }) {
   const online = useHostReachable();
   const all = useStore(busy);
-  const doing = all[x.id] ?? all[`group:${x.group}`];
+  const doing = all[x.id] ?? (x.up ? all[`group:${x.group}`] : undefined);
   const why = useStore(failures)[x.id];
   const d = detail(x);
   return (
@@ -145,14 +149,17 @@ function ServiceRow({ x }: { x: Service }) {
 function Group({ name, services }: { name: string; services: Service[] }) {
   const online = useHostReachable();
   const key = `group:${name}`;
-  const doing = useStore(busy)[key];
+  const all = useStore(busy);
+  const doing = all[key];
+  // A restart of all would undo a Stop still under way.
+  const member = services.some((x) => all[x.id]);
   const why = useStore(failures)[key];
   // The same ones the Host restarts: what is down stays down, and Other is not a stack.
   const n = name === 'Other' ? 0 : services.filter((x) => x.up).length;
   const title = name === 'Other' ? name : `${name} · Compose`;
   return (
     <Section title={title} action={n > 1 && (
-      <ActionButton class="btn" doing={!!doing} busyWord={`Restarting ${name}`} disabled={!online} label={`Restart all in ${name}`}
+      <ActionButton class="btn" doing={!!doing} busyWord={`Restarting ${name}`} disabled={!online || member} label={`Restart all in ${name}`}
         onClick={() => void run(key, 'restart', '/api/services/group', { group: name }, `Restarted ${n} containers in ${name}`)}>
         Restart all
       </ActionButton>
@@ -187,7 +194,7 @@ export function ServiceScreen({ id }: { id: string }) {
   const all = useStore(busy);
   const why = useStore(failures)[id];
   const x = list?.groups.flatMap((g) => g.services).find((s) => s.id === id);
-  const doing = all[id] ?? (x && all[`group:${x.group}`]);
+  const doing = all[id] ?? (x?.up ? all[`group:${x.group}`] : undefined);
   if (!x) {
     return (
       <Page bar={<AppBar pushed title="Container" />}>

@@ -510,6 +510,9 @@ func (w *Watcher) Do(ctx context.Context, action, id string) error {
 	if action != "start" && action != "stop" && action != "restart" {
 		return Refused("That is not something the Console does.")
 	}
+	if why := w.List().Error; why != "" {
+		return Refused(why)
+	}
 	if !slices.ContainsFunc(w.all(), func(s Service) bool { return s.ID == id }) {
 		return ErrUnknown
 	}
@@ -519,6 +522,9 @@ func (w *Watcher) Do(ctx context.Context, action, id string) error {
 // RestartGroup restarts the group's containers that are up. One that is down is left so: among them
 // are one-time jobs, such as a migration, whether they succeeded or failed.
 func (w *Watcher) RestartGroup(ctx context.Context, group string) error {
+	if why := w.List().Error; why != "" {
+		return Refused(why)
+	}
 	if group == Other {
 		return Refused("Containers of no Compose project are restarted one at a time.")
 	}
@@ -544,6 +550,12 @@ func (w *Watcher) all() []Service {
 
 func (w *Watcher) act(ctx context.Context, action string, ids ...string) error {
 	ctx = context.WithoutCancel(ctx)
+	var up []string // running before the action: only these can be taken down by it
+	for _, s := range w.all() {
+		if s.Up && slices.Contains(ids, s.ID) {
+			up = append(up, s.ID)
+		}
+	}
 	if action != "start" {
 		w.mu.Lock()
 		for _, id := range ids {
@@ -552,15 +564,20 @@ func (w *Watcher) act(ctx context.Context, action string, ids ...string) error {
 		w.mu.Unlock()
 	}
 	_, err := w.docker(ctx, actionTimeout, append([]string{action}, ids...)...)
-	if err != nil && action != "start" {
-		// What it took down it did not mean to leave down: that is no requested stop.
-		w.mu.Lock()
+	w.mu.Lock()
+	switch {
+	case err == nil:
 		for _, id := range ids {
+			delete(w.fell, id) // the owner has dealt with a crash still showing
+		}
+	case action != "start":
+		// What it took down it did not mean to leave down: that is no requested stop.
+		for _, id := range up {
 			delete(w.asked, id)
 			delete(w.causes, id)
 		}
-		w.mu.Unlock()
 	}
+	w.mu.Unlock()
 	w.refresh(ctx)
 	if err != nil {
 		return Refused(fmt.Sprintf("Docker could not %s it: %v", action, err))
