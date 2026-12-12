@@ -94,7 +94,8 @@ type HookEvent struct {
 	NotificationType     string          `json:"notification_type"`
 	LastAssistantMessage string          `json:"last_assistant_message"`
 	Error                string          `json:"error"`
-	AgentID              string          `json:"agent_id"` // set on a subagent's events
+	AgentID              string          `json:"agent_id"`           // set on a subagent's events
+	Unattended           bool            `json:"console_unattended"` // set by `console hook`: nobody is at the session
 }
 
 var hookID = regexp.MustCompile(`^[0-9A-Za-z-]{1,64}$`)
@@ -180,11 +181,50 @@ func (s *Supervisor) applyHook(ev HookEvent, pane, tmux string, w *waiting) *tra
 		t.changed = now
 	}
 	changed := moved || linked || t.status != before.status || t.detail != before.detail || t.mode != before.mode || oldest(t) != shown
+	e, tell := s.eventLocked(ev, t, owned, before.status)
 	s.mu.Unlock()
+	if tell && s.o.OnEvent != nil {
+		s.o.OnEvent(e)
+	}
 	if changed {
 		s.notify()
 	}
 	return t
+}
+
+// Event is one thing a session did that the owner should hear about.
+type Event struct {
+	ID, Project, Detail string
+	Status              Status // NeedsYou, Done or Failed
+}
+
+// eventLocked says whether ev, just applied to t, is news: the session now needs the owner, Claude
+// finished a turn (Stop only: a start, /clear, Esc or silence also read as Done), or it failed.
+// Called with s.mu held.
+func (s *Supervisor) eventLocked(ev HookEvent, t *track, owned bool, before Status) (Event, bool) {
+	switch {
+	case ev.Unattended:
+		return Event{}, false
+	case t.status == NeedsYou && before != NeedsYou:
+	case ev.Event == "Stop" || ev.Event == "StopFailure":
+	default:
+		return Event{}, false
+	}
+	// A session the Console started is found by its own id, which Claude's differs from after /clear.
+	id, x := ev.SessionID, (*Session)(nil)
+	if owned {
+		for i, tr := range s.tracks {
+			if tr == t {
+				id, x = i, s.sessions[i]
+			}
+		}
+	} else if o := s.others[id]; o != nil {
+		x = &o.s
+	}
+	if x == nil {
+		return Event{}, false // still starting
+	}
+	return Event{ID: id, Project: x.Project, Detail: t.detail, Status: t.status}, true
 }
 
 // clearGap is the longest between the two hooks /clear sends, one session's end and the next one's

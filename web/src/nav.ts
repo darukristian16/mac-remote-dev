@@ -18,7 +18,7 @@ export type Screen =
   /** seen: the sessions this screen showed before it followed /clear to this one. */
   | { s: 'session'; id: string; seen?: string[] };
 
-export type Sheet = { s: 'appearance' } | { s: 'addProject' } | { s: 'newSession'; path: string } | { s: 'endSession'; id: string }
+export type Sheet = { s: 'appearance' } | { s: 'addProject' } | { s: 'newSession'; path: string } | { s: 'notifications' } | { s: 'endSession'; id: string }
   | { s: 'allow'; id: string; ask: string };
 
 export interface NavState {
@@ -99,6 +99,12 @@ export function push(screen: Screen) {
 export function replace(screen: Screen) {
   const n = nav.value;
   commit({ ...n, stacks: { ...n.stacks, [n.tab]: [...n.stacks[n.tab].slice(0, -1), screen] } });
+}
+
+/** Shows tab with screens above its root: where a tapped notification leads, with no tap on the page. */
+export function openScreens(tab: Tab, screens: Screen[]) {
+  const n = nav.value;
+  commit({ ...n, tab, sheet: null, stacks: { ...n.stacks, [tab]: [n.stacks[tab][0], ...screens] }, dir: 'push' });
 }
 
 /** Back from the app bar or a sheet's close button: the same as Android Back. */

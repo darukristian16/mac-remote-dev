@@ -27,10 +27,14 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/caller"
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
+	"github.com/darukristian16/mac-remote-dev/internal/push"
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 	"github.com/darukristian16/mac-remote-dev/internal/terminal"
 	"github.com/darukristian16/mac-remote-dev/internal/transcripts"
 )
+
+// Go does not know the manifest's type, and the browser should not have to guess it.
+func init() { _ = mime.AddExtensionType(".webmanifest", "application/manifest+json") }
 
 // Config is everything the handler depends on. Nothing in it reaches the Host except Programs.
 type Config struct {
@@ -54,6 +58,8 @@ type Config struct {
 	Transcripts *transcripts.Reader
 	// Hub tells open event streams that something changed. Optional.
 	Hub *Hub
+	// Push sends notifications. Optional.
+	Push *push.Service
 }
 
 // Hub fans one "something changed" signal out to every open event stream.
@@ -113,6 +119,10 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /api/sessions/{id}/terminal", s.sessionTerminal)
 	mux.HandleFunc("GET /api/sessions/{id}/scrollback", s.sessionScrollback)
 	mux.HandleFunc("POST /api/sessions/{id}/upload", s.sessionUpload)
+	mux.HandleFunc("GET /api/push", s.pushKey)
+	mux.HandleFunc("POST /api/push/subscribe", s.pushSubscribe)
+	mux.HandleFunc("POST /api/push/unsubscribe", s.pushUnsubscribe)
+	mux.HandleFunc("POST /api/push/test", s.pushTest)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "No such endpoint: "+r.Method+" "+r.URL.Path)
 	})

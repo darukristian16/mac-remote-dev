@@ -99,6 +99,9 @@ type Options struct {
 	EndWait time.Duration
 	// OnChange is called (without locks held) after the list changed.
 	OnChange func()
+	// OnEvent is called (without locks held) when a hook says a session needs the owner, is done or
+	// has failed. It must not block: a hook is waiting.
+	OnEvent func(Event)
 	// ProjectOf maps the folder a session runs in to its Project (for sessions the Console did not
 	// start). Default: the folder itself.
 	ProjectOf func(cwd string) string

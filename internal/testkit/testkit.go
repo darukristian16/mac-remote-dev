@@ -29,6 +29,8 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 	"github.com/darukristian16/mac-remote-dev/internal/local"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
+	"github.com/darukristian16/mac-remote-dev/internal/push"
+	"github.com/darukristian16/mac-remote-dev/internal/testkit/pushfake"
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 	"github.com/darukristian16/mac-remote-dev/internal/transcripts"
 	"github.com/darukristian16/mac-remote-dev/internal/server"
@@ -80,6 +82,8 @@ type Options struct {
 	// Poll is how often the Console reads the Host's tmux sessions; default 20ms. A long one shows
 	// what the Console knows without a poll's help.
 	Poll time.Duration
+	// Push turns notifications on, sent to this stand-in push service.
+	Push *pushfake.Service
 }
 
 // Console is a running in-process Console.
@@ -142,11 +146,20 @@ func Start(t testing.TB, o Options) *Console {
 		progs[k] = v
 	}
 	hub := server.NewHub()
-	ss := sessions.New(sessions.Options{Programs: progs, Shell: o.Shell, Poll: o.Poll,
+	ctx, cancel := context.WithCancel(context.Background())
+	var pusher *push.Service
+	var onEvent func(sessions.Event)
+	if o.Push != nil {
+		if pusher, err = push.Open(filepath.Join(filepath.Dir(o.Config), "push.json")); err != nil {
+			t.Fatal(err)
+		}
+		pusher.Client, pusher.Allowed = o.Push.Client(), o.Push.Allowed
+		onEvent = server.Notices(ctx, pusher, o.Home)
+	}
+	ss := sessions.New(sessions.Options{OnEvent: onEvent, Programs: progs, Shell: o.Shell, Poll: o.Poll,
 		Board: filepath.Join(filepath.Dir(o.Config), "sessions.json"), Boot: o.Boot,
 		StartCheck: o.StartCheck, EndWait: time.Second, OnChange: func() { hub.Notify("sessions") },
 		ProjectOf: ps.Of, Uploads: o.Uploads, Home: o.Home})
-	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { ss.Run(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
@@ -166,7 +179,7 @@ func Start(t testing.TB, o Options) *Console {
 	go func() { _ = local.Serve(sockCtx, ln, local.Handler(ss)); close(sockDone) }()
 	h := server.New(server.Config{
 		Resolver: Resolver, Allow: []string{Laptop, Phone}, Programs: progs,
-		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat, Projects: ps, Sessions: ss, Hub: hub,
+		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat, Projects: ps, Sessions: ss, Hub: hub, Push: pusher,
 		Transcripts: transcripts.New(filepath.Join(o.Home, ".claude", "projects")),
 	})
 	s := httptest.NewServer(h)

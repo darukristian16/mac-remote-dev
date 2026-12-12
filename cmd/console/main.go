@@ -36,6 +36,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 	"github.com/darukristian16/mac-remote-dev/internal/local"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
+	"github.com/darukristian16/mac-remote-dev/internal/push"
 	"github.com/darukristian16/mac-remote-dev/internal/server"
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 	"github.com/darukristian16/mac-remote-dev/internal/transcripts"
@@ -118,7 +119,15 @@ func main() {
 	if *uploads == "" {
 		*uploads = defaultUploads(cfg.Projects.Home())
 	}
-	cfg.Sessions = sessions.New(sessions.Options{Programs: progs, OnChange: func() { cfg.Hub.Notify("sessions") },
+	// Without its file the Console still serves; the page says notifications are not available.
+	var onEvent func(sessions.Event)
+	if p, err := push.Open(filepath.Join(filepath.Dir(confFile), "push.json")); err != nil {
+		log.Printf("warning: %v; no notifications until this is fixed", err)
+	} else {
+		cfg.Push = p
+		onEvent = server.Notices(ctx, p, cfg.Projects.Home())
+	}
+	cfg.Sessions = sessions.New(sessions.Options{Programs: progs, OnEvent: onEvent, OnChange: func() { cfg.Hub.Notify("sessions") },
 		ProjectOf: cfg.Projects.Of, Board: filepath.Join(filepath.Dir(confFile), "sessions.json"), Uploads: *uploads,
 		Home: cfg.Projects.Home()})
 	go cfg.Sessions.Run(ctx)
@@ -246,8 +255,29 @@ func runHook(args []string) int {
 		}
 		in = bytes.NewReader(b)
 	}
+	// Claude Code says "0" for an unattended run (claude -p). Unset is left alone: better a
+	// notification too many than none.
+	if os.Getenv("CLAUDE_CODE_SESSION_ATTENDED") == "0" {
+		in = markUnattended(in)
+	}
 	_ = local.Send(*sock, pane, tmux, in, time.Second)
 	return 0
+}
+
+// markUnattended adds "console_unattended" to the event in in, so the Console notifies nobody. An
+// input it cannot read as an object is passed on as far as it was read.
+func markUnattended(in io.Reader) io.Reader {
+	b, err := io.ReadAll(io.LimitReader(in, local.MaxEvent+1))
+	var ev map[string]json.RawMessage
+	if err != nil || len(b) > local.MaxEvent || json.Unmarshal(b, &ev) != nil || ev == nil {
+		return bytes.NewReader(b)
+	}
+	ev["console_unattended"] = json.RawMessage("true")
+	marked, err := json.Marshal(ev)
+	if err != nil {
+		return bytes.NewReader(b)
+	}
+	return bytes.NewReader(marked)
 }
 
 // hookWait is how long `console hook --wait` waits: longer than the Console holds a prompt (590s),

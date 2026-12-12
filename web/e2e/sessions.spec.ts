@@ -91,6 +91,36 @@ test('start a session, use it on the Terminal screen, see it on its Project, and
   await expect(page.getByText('No sessions running. Start one with New session.')).toBeVisible();
 });
 
+test('a tapped notification opens the session it is about, with the app closed or open', async ({ page }) => {
+  await page.goto(c.url);
+  await tab(page, 'Projects').click();
+  await page.getByRole('button', { name: /^app/ }).click();
+  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('dialog', { name: 'New Claude session' }).getByRole('button', { name: 'Start' }).click();
+  await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+  const { sessions } = await (await page.request.get(`${c.url}/api/sessions`)).json();
+  const open = `/?open=session:${sessions[0].id}`;
+
+  // Closed: the service worker opens this address.
+  await page.goto(c.url + open);
+  await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+  await expect(tab(page, 'Sessions')).toHaveAttribute('aria-current', 'page');
+  expect(new URL(page.url()).search).toBe('');
+  // Nothing visited before it loaded the Projects, and the folder is still written from ~.
+  await expect(page.locator('header.appbar')).toContainText('~/dev/projects/app');
+
+  // Open: it sends the address to the page instead.
+  await tab(page, 'Home').click();
+  await page.evaluate((url) => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { open: url } })), open);
+  await expect(tab(page, 'Sessions')).toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('.term')).toContainText('Claude stand-in ready');
+
+  // An old notification about a session that has ended leads to the Sessions tab.
+  await page.request.post(`${c.url}/api/sessions/end`, { data: { id: sessions[0].id } });
+  await page.goto(c.url + open);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions');
+});
+
 test('a session that ends while open says so', async ({ page }) => {
   await page.goto(c.url);
   await tab(page, 'Projects').click();
