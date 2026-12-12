@@ -17,6 +17,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,6 +36,9 @@ type rule struct {
 	Requires string   `json:"requires"`
 	Creates  string   `json:"creates"`
 	Removes  string   `json:"removes"`
+	// Follow keeps the fake running, printing what is appended to <dir>/<follow> from the start,
+	// until that file is removed: a stand-in for a stream such as `docker events`.
+	Follow string `json:"follow"`
 }
 
 func main() {
@@ -75,7 +79,27 @@ func main() {
 	}
 	_, _ = os.Stdout.WriteString(r.Stdout)
 	_, _ = os.Stderr.WriteString(r.Stderr)
+	if r.Follow != "" {
+		follow(filepath.Join(dir, r.Follow))
+	}
 	os.Exit(r.Exit)
+}
+
+// follow prints path as it grows. It returns when the file is gone (the test's folder was removed).
+func follow(path string) {
+	var at int64
+	for {
+		f, err := os.Open(path)
+		if err != nil {
+			return
+		}
+		if _, err := f.Seek(at, io.SeekStart); err == nil {
+			n, _ := io.Copy(os.Stdout, f)
+			at += n
+		}
+		_ = f.Close()
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func pick(dir, name string, args []string) (rule, bool) {

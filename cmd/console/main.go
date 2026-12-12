@@ -38,6 +38,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
 	"github.com/darukristian16/mac-remote-dev/internal/push"
 	"github.com/darukristian16/mac-remote-dev/internal/server"
+	"github.com/darukristian16/mac-remote-dev/internal/services"
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 	"github.com/darukristian16/mac-remote-dev/internal/transcripts"
 	"github.com/darukristian16/mac-remote-dev/web"
@@ -121,12 +122,21 @@ func main() {
 	}
 	// Without its file the Console still serves; the page says notifications are not available.
 	var onEvent func(sessions.Event)
+	var notices *server.Notices
 	if p, err := push.Open(filepath.Join(filepath.Dir(confFile), "push.json")); err != nil {
 		log.Printf("warning: %v; no notifications until this is fixed", err)
 	} else {
 		cfg.Push = p
-		onEvent = server.Notices(ctx, p, cfg.Projects.Home())
+		notices = server.NewNotices(ctx, p, cfg.Projects.Home())
+		onEvent = notices.Session
 	}
+	so := services.Options{Docker: progs[hostprog.Docker], State: filepath.Join(filepath.Dir(confFile), "services.json"),
+		OnChange: func() { cfg.Hub.Notify("services") }}
+	if notices != nil {
+		so.OnEvent = notices.Service
+	}
+	cfg.Services = services.New(so)
+	go cfg.Services.Run(ctx)
 	cfg.Sessions = sessions.New(sessions.Options{Programs: progs, OnEvent: onEvent, OnChange: func() { cfg.Hub.Notify("sessions") },
 		ProjectOf: cfg.Projects.Of, Board: filepath.Join(filepath.Dir(confFile), "sessions.json"), Uploads: *uploads,
 		Home: cfg.Projects.Home()})

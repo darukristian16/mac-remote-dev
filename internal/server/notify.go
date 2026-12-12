@@ -7,9 +7,11 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"strconv"
 
 	"github.com/darukristian16/mac-remote-dev/internal/caller"
 	"github.com/darukristian16/mac-remote-dev/internal/push"
+	"github.com/darukristian16/mac-remote-dev/internal/services"
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 )
 
@@ -18,27 +20,56 @@ const bodyRunes = 180
 
 var statusWords = map[sessions.Status]string{sessions.NeedsYou: "Needs you", sessions.Done: "Done", sessions.Failed: "Failed"}
 
-// Notices turns session events into notifications and sends them, one after another so that two about
-// one session arrive in order. The function it returns never blocks; ctx ends the sending.
-func Notices(ctx context.Context, p *push.Service, home string) func(sessions.Event) {
-	queue := make(chan push.Message, 64)
+// Notices turns what happens on the Host into notifications and sends them, one after another so
+// that two about one thing arrive in order. Its methods never block.
+type Notices struct {
+	queue chan push.Message
+	home  string
+}
+
+// NewNotices returns Notices that send until ctx ends.
+func NewNotices(ctx context.Context, p *push.Service, home string) *Notices {
+	n := &Notices{queue: make(chan push.Message, 64), home: home}
 	go func() {
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case m := <-queue:
+			case m := <-n.queue:
 				p.Send(ctx, m)
 			}
 		}
 	}()
-	return func(e sessions.Event) {
-		select {
-		case queue <- sessionNotice(e, home):
-		default:
-			log.Print("push: too many notifications waiting; one was dropped")
+	return n
+}
+
+func (n *Notices) send(m push.Message) {
+	select {
+	case n.queue <- m:
+	default:
+		log.Print("push: too many notifications waiting; one was dropped")
+	}
+}
+
+// Session tells of a session event.
+func (n *Notices) Session(e sessions.Event) { n.send(sessionNotice(e, n.home)) }
+
+// Service tells of a container that has become Crashed or Unhealthy.
+func (n *Notices) Service(e services.Event) { n.send(serviceNotice(e)) }
+
+func serviceNotice(e services.Event) push.Message {
+	word, body := "Unhealthy", e.Group
+	if e.Status == services.Crashed {
+		word = "Crashed"
+		if e.ExitCode != 0 {
+			body += " · exit " + strconv.Itoa(e.ExitCode)
 		}
 	}
+	tag := e.ID
+	if len(tag) > 12 {
+		tag = tag[:12]
+	}
+	return push.Message{Title: e.Name + " · " + word, Body: body, Tag: "svc-" + tag, URL: "/?open=service:" + e.ID}
 }
 
 func sessionNotice(e sessions.Event, home string) push.Message {

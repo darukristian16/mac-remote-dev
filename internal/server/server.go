@@ -28,6 +28,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
 	"github.com/darukristian16/mac-remote-dev/internal/push"
+	"github.com/darukristian16/mac-remote-dev/internal/services"
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 	"github.com/darukristian16/mac-remote-dev/internal/terminal"
 	"github.com/darukristian16/mac-remote-dev/internal/transcripts"
@@ -60,6 +61,8 @@ type Config struct {
 	Hub *Hub
 	// Push sends notifications. Optional.
 	Push *push.Service
+	// Services are the Docker containers. Optional.
+	Services *services.Watcher
 }
 
 // Hub fans one "something changed" signal out to every open event stream.
@@ -123,6 +126,9 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /api/push/subscribe", s.pushSubscribe)
 	mux.HandleFunc("POST /api/push/unsubscribe", s.pushUnsubscribe)
 	mux.HandleFunc("POST /api/push/test", s.pushTest)
+	mux.HandleFunc("GET /api/services", s.listServices)
+	mux.HandleFunc("POST /api/services/group", s.restartGroup)
+	mux.HandleFunc("POST /api/services/{id}/{action}", s.serviceAction)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "No such endpoint: "+r.Method+" "+r.URL.Path)
 	})
