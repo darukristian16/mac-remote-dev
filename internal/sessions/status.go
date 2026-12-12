@@ -160,10 +160,11 @@ func (s *Supervisor) applyHook(ev HookEvent, pane, tmux string, w *waiting) *tra
 		t.pane, t.server = pane, filepath.Clean(server)
 	}
 	linked := false
-	if !owned && (ev.Event == "SessionStart" || ev.Event == "UserPromptSubmit") {
+	// Only a SessionStart says a cleared one runs again (a resume): other events of it can arrive late.
+	if !owned && ev.Event == "SessionStart" {
 		linked, t.next = t.next != "", "" // it runs again
 	}
-	if !owned && ev.Event == "SessionStart" && ev.Source == "clear" && pane != "" {
+	if !owned && ev.Event == "SessionStart" && ev.Source == "clear" && t.pane != "" && t.server != "" {
 		linked = s.succeed(ev.SessionID, t, now) || linked
 	}
 	if ev.TranscriptPath != "" {

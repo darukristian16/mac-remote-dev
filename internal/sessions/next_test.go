@@ -159,3 +159,25 @@ func TestAMovedPaneTellsTheBoard(t *testing.T) {
 		t.Fatalf("told %d times, row %+v", told, board(t, s, idA))
 	}
 }
+
+// A pane id without its server is no pane: rows of sessions outside tmux are never "the same pane".
+func TestAClearWithoutAServerLinksNothing(t *testing.T) {
+	s, _, send := hooks(t, "")
+	send(idA, "02-prompt.json", "", "")
+	send(idB, "01-startup.json", "%1", "", cleared...)
+	if got := next(t, s, idA); got != "" {
+		t.Fatalf("next = %q", got)
+	}
+}
+
+// The hooks are async: an earlier prompt of the cleared session can arrive after the new one's start.
+func TestALatePromptDoesNotUndoTheLink(t *testing.T) {
+	s, _, send := hooks(t, "")
+	send(idA, "02-prompt.json", "%1", ownerSock)
+	send(idB, "01-startup.json", "%1", ownerSock, cleared...)
+	send(idA, "02-prompt.json", "%1", ownerSock)
+	send(idA, "09-end.json", "%1", ownerSock)
+	if got := next(t, s, idA); got != idB {
+		t.Fatalf("next = %q, want %q", got, idB)
+	}
+}

@@ -1279,7 +1279,7 @@ test.describe('outside sessions', () => {
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions');
   });
 
-  test('A connection that dropped before /clear comes back on the new session', async ({ page }) => {
+  test('A connection that drops after /clear comes back on the new session', async ({ page }) => {
     let drop = () => {};
     let down = false;
     await page.routeWebSocket(/\/terminal$/, (ws) => {
@@ -1289,14 +1289,14 @@ test.describe('outside sessions', () => {
       drop = () => { down = true; void ws.close({ code: 1011 }); };
     });
     const { run, at } = await openOutside(page);
+    await watchForEnded(page);
+    // The page has not read the list since: it reconnects to a row it still takes to be running.
+    let release = () => {};
+    const unread = new Promise<void>((ok) => { release = ok; });
+    await page.route('**/api/sessions', async (route) => { await unread; await route.continue(); });
+    clear(at);
     drop();
     await expect(page.getByText(/^Lost the connection to this session/)).toBeVisible();
-    await watchForEnded(page);
-    // As a Phone that wakes: the list is read once both hooks are in.
-    let release = () => {};
-    const asleep = new Promise<void>((ok) => { release = ok; });
-    await page.route('**/api/sessions', async (route) => { await asleep; await route.continue(); });
-    clear(at);
     release();
     await followed(page, run);
     await page.getByRole('button', { name: 'Back', exact: true }).click();
