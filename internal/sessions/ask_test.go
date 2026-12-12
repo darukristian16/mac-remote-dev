@@ -466,7 +466,7 @@ func TestAGonePaneDropsThePrompt(t *testing.T) {
 	s, _ := newAskSupervisor(t, Options{Programs: hostprog.InDir(bin)})
 	a, ch := held(t, s, bash("PermissionRequest", "ls", ""))
 	s.mu.Lock()
-	s.others[fixtureID].t.pane = "%7"
+	s.others[fixtureID].t.pane, s.others[fixtureID].t.server = "%7", ourSocket
 	s.mu.Unlock()
 	s.check(context.Background(), true)
 	dropped(t, s, ch, a)

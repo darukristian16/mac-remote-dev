@@ -151,9 +151,9 @@ func TestHookEventsReachTheBoard(t *testing.T) {
 		t.Fatal("the live stream did not say the sessions changed")
 	}
 	// A session the Console did not start opens no terminal.
-	res := c.Get(t, testkit.Phone, "/api/sessions/"+hookSessionID+"/terminal")
-	if res.StatusCode != http.StatusNotFound {
-		t.Fatalf("terminal of another session: %d", res.StatusCode)
+	_, res, err := dial(t, c, hookSessionID, testkit.Phone, "")
+	if err == nil || res == nil || res.StatusCode != http.StatusNotFound {
+		t.Fatalf("terminal of another session: %v, %v", res, err)
 	}
 }
 

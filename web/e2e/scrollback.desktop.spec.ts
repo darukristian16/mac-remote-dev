@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startConsole, cleanup, type RunningConsole } from './console';
 
@@ -22,6 +22,8 @@ test.afterEach(async () => {
   const sock = test.info().annotations.find((a) => a.type === 'tmux socket')?.description;
   await c.stop();
   if (sock) { try { (await import('node:child_process')).execFileSync(TMUX!, ['-L', sock, 'kill-server']); } catch { /* none running */ } }
+  // tmux can leave a killed server's socket file behind, where -L puts it.
+  if (sock) rmSync(join(realpathSync(process.env.TMUX_TMPDIR || '/tmp'), `tmux-${process.getuid!()}`, sock), { force: true });
   cleanup(c);
 });
 

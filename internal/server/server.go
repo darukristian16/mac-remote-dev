@@ -3,14 +3,17 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -18,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/darukristian16/mac-remote-dev/internal/caller"
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
@@ -587,10 +592,95 @@ func (s *srv) sessionTerminal(w http.ResponseWriter, r *http.Request) {
 	if !s.sessionsReady(w) {
 		return
 	}
-	x, ok := s.cfg.Sessions.Get(r.PathValue("id"))
-	if !ok {
-		writeErr(w, http.StatusNotFound, "This Claude session has ended.")
+	// Before anything with an effect: the caller is known by its device, not by a cookie, so another
+	// site open in the Phone's browser is the Phone here. Accept checks the Origin again.
+	if !sameOrigin(r) {
+		writeErr(w, http.StatusForbidden, "A terminal opens only from the Console's own page.")
 		return
 	}
-	terminal.Attach(w, r, s.cfg.Programs[hostprog.Tmux], x.Tmux)
+	id := r.PathValue("id")
+	tmux := s.cfg.Programs[hostprog.Tmux]
+	if x, ok := s.cfg.Sessions.Get(id); ok {
+		terminal.Attach(w, r, tmux, "", x.Tmux, nil, nil)
+		return
+	}
+	// Not one the Console runs: a session started in tmux elsewhere opens through a view. The view's
+	// watcher lives as long as the request's context, which a hijacked connection keeps until the
+	// handler returns. Only a WebSocket handshake opens one: a page's plain GET carries no Origin,
+	// but it cannot set these headers.
+	if r.Method != http.MethodGet || !hasToken(r.Header, "Connection", "upgrade") || !hasToken(r.Header, "Upgrade", "websocket") {
+		writeErr(w, http.StatusUpgradeRequired, "A terminal opens only over a WebSocket.")
+		return
+	}
+	v, left, err := s.cfg.Sessions.OpenView(r.Context(), id)
+	switch {
+	case errors.Is(err, sessions.ErrEnded):
+		writeErr(w, http.StatusNotFound, "This Claude session has ended.")
+		return
+	case errors.Is(err, sessions.ErrRefused):
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	case err != nil:
+		log.Printf("server: open a view: %v", err) // tmux's own words and socket paths stay on the Host
+		writeErr(w, http.StatusInternalServerError, "The Claude session could not be opened.")
+		return
+	}
+	defer func() { // the one close for this open, whatever happens to the connection
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		defer cancel()
+		s.cfg.Sessions.CloseView(ctx, v)
+	}()
+	terminal.Attach(w, r, tmux, v.Server, v.Name, left, func() terminal.End {
+		select {
+		case <-left:
+			return viewEnd(v.Ended())
+		default:
+		}
+		// tmux ended the attach without the Console closing the view: tmux removed it with Claude's
+		// window (closed, or emptied as Claude's pane joined another), or someone killed it. Claude's
+		// pane says which.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		defer cancel()
+		if here, why := s.cfg.Sessions.ViewWent(ctx, v); here {
+			return terminal.End{Code: websocket.StatusTryAgainLater, Reason: why}
+		}
+		return terminal.End{Code: terminal.Ended, Reason: "session ended"}
+	})
+}
+
+// viewEnd is how a terminal on a view closes once the view was closed under it. Claude gone is a
+// session that ended (4000). Another pane in Claude's place closes for the page to try again: a new
+// open is judged afresh, and refused while it lasts. Console off says so (4001): Claude runs on in
+// the owner's tmux.
+func viewEnd(e sessions.ViewEnd) terminal.End {
+	switch e {
+	case sessions.NotClaudeOnly:
+		return terminal.End{Code: websocket.StatusTryAgainLater, Reason: e.String()}
+	case sessions.ConsoleOff:
+		return terminal.End{Code: terminal.Off, Reason: e.String()}
+	}
+	return terminal.End{Code: terminal.Ended, Reason: "session ended"}
+}
+
+// sameOrigin is the rule coder/websocket's Accept applies by default: no Origin, or one whose host is
+// the request's Host.
+func sameOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	return err == nil && strings.EqualFold(r.Host, u.Host)
+}
+
+// hasToken reports whether the header name lists token.
+func hasToken(h http.Header, name, token string) bool {
+	for _, v := range h.Values(name) {
+		for _, t := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(t), token) {
+				return true
+			}
+		}
+	}
+	return false
 }

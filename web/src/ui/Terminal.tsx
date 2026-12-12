@@ -2,12 +2,14 @@
  * A live terminal (xterm.js) joined to one Claude session's tmux session over a WebSocket: binary
  * messages carry the terminal's bytes both ways, a text message {"cols","rows"} says the terminal's
  * size. Colours and type come from the tokens (DESIGN.md), read again when the theme changes. The
- * server closes with 4000 when the session ended; any other close is retried.
+ * server closes with 4000 when the session ended and 4001 when the Console turned off (a session in
+ * the owner's own tmux runs on there); any other close is retried.
  *
  * On a touch screen a bar under the terminal holds the keys a phone keyboard lacks and a composer:
  * a native text field (dictation, autocorrect) whose Send types the text into Claude, then Enter, and
  * whose Insert types it without Enter. Its 📎 sends a file or photo to the Host (the device's own
- * picker: camera, photos, files) and adds the path it landed at to the text, unsent.
+ * picker: camera, photos, files) and adds the path it landed at to the text, unsent. The Host takes
+ * files only for sessions the Console started (attachable).
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ArrowDown, ArrowUp, CornerDownLeft, Paperclip, type LucideIcon } from 'lucide-preact';
@@ -22,7 +24,7 @@ import { theme } from '../theme';
 import { useStore } from '../store';
 import { saveTermSize } from '../termsize';
 
-export type TerminalState = 'connecting' | 'open' | 'ended' | 'retrying';
+export type TerminalState = 'connecting' | 'open' | 'ended' | 'off' | 'retrying';
 
 /** How long to wait before attaching again after the connection dropped. */
 const RETRY_MS = 1500;
@@ -80,8 +82,8 @@ const KEYBOARD_MIN_PX = 150;
 /** Keeps focus where it is (the composer or the terminal), so the phone keyboard stays open. */
 const keepFocus = (e: Event) => e.preventDefault();
 
-export function Terminal({ id, label, readOnly, onState }: {
-  id: string; label: string; readOnly: boolean; onState: (s: TerminalState, reason?: string) => void;
+export function Terminal({ id, label, readOnly, attachable, onState }: {
+  id: string; label: string; readOnly: boolean; attachable: boolean; onState: (s: TerminalState, reason?: string) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const term = useRef<XTerm | null>(null);
@@ -127,6 +129,7 @@ export function Terminal({ id, label, readOnly, onState }: {
         if (gone) return;
         setConnected(false);
         if (e.code === 4000) { onState('ended'); return; }
+        if (e.code === 4001) { onState('off'); return; }
         onState('retrying', e.reason);
         retry = window.setTimeout(attach, RETRY_MS);
       };
@@ -233,12 +236,16 @@ export function Terminal({ id, label, readOnly, onState }: {
           ))}
         </div>
         <form class="compose" onSubmit={onSubmit}>
-          <input ref={picker} type="file" hidden onChange={onPick} />
-          <button type="button" class="iconbtn" aria-label={uploading ? 'Attaching' : 'Attach a file'} aria-busy={uploading}
-            disabled={disabled || uploading} onPointerDown={keepFocus} onMouseDown={keepFocus}
-            onClick={() => { setUploadErr(''); picker.current?.click(); }}>
-            {uploading ? <span class="spin" aria-hidden="true" /> : <Icon of={Paperclip} />}
-          </button>
+          {attachable && (
+            <>
+              <input ref={picker} type="file" hidden onChange={onPick} />
+              <button type="button" class="iconbtn" aria-label={uploading ? 'Attaching' : 'Attach a file'} aria-busy={uploading}
+                disabled={disabled || uploading} onPointerDown={keepFocus} onMouseDown={keepFocus}
+                onClick={() => { setUploadErr(''); picker.current?.click(); }}>
+                {uploading ? <span class="spin" aria-hidden="true" /> : <Icon of={Paperclip} />}
+              </button>
+            </>
+          )}
           <label class="sr" for={`compose-${id}`}>Message Claude</label>
           <input id={`compose-${id}`} class="field" type="text" value={draft} placeholder="Message Claude" enterkeyhint="send"
             autocomplete="off" disabled={disabled} onInput={(e) => setDraft(e.currentTarget.value)} />

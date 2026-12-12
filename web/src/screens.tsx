@@ -151,7 +151,7 @@ export function renderScreen(s: Screen) {
     case 'licence': return <Licence id={s.id} />;
     case 'project': return <ProjectScreen id={s.id} />;
     case 'hidden': return <HiddenProjects />;
-    case 'session': return <SessionScreen id={s.id} />;
+    case 'session': return <SessionScreen id={s.id} seen={s.seen} />;
     case 'scrollback': return <ScrollbackScreen id={s.id} />;
   }
 }

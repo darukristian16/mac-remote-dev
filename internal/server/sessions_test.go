@@ -72,8 +72,21 @@ while :; do sleep 1 & wait $!; done
 		body += "echo '" + behaviour + "'\nexit 1\n"
 	}
 	must(t, os.WriteFile(h.claude, []byte("#!/bin/sh\n"+body), 0o755))
-	t.Cleanup(func() { _ = exec.Command(h.tmux, "kill-server").Run() })
+	t.Cleanup(func() {
+		_ = exec.Command(h.tmux, "kill-server").Run()
+		removeSocket(sock)
+	})
 	return h
+}
+
+// removeSocket removes the socket file of the tmux server named -L name, which tmux can leave behind
+// after kill-server. It does not ask tmux where it is: the server has often exited by now.
+func removeSocket(name string) {
+	dir := os.Getenv("TMUX_TMPDIR")
+	if dir == "" {
+		dir = "/tmp"
+	}
+	_ = os.Remove(filepath.Join(dir, fmt.Sprintf("tmux-%d", os.Getuid()), name))
 }
 
 func (h realHost) programs() hostprog.Programs {

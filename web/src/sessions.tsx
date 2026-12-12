@@ -5,7 +5,7 @@
  */
 import { Fragment, type ComponentChildren, type JSX } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { ChevronDown, ChevronUp, Plus, RotateCcw, ScrollText, SquareTerminal } from 'lucide-preact';
+import { ChevronDown, ChevronRight, ChevronUp, Plus, Power, RotateCcw, ScrollText, SquareTerminal } from 'lucide-preact';
 import { AppBar } from './ui/AppBar';
 import { Icon } from './ui/Icon';
 import { Empty, Page, Section } from './ui/Page';
@@ -17,7 +17,7 @@ import { ago, clock, when } from './ui/time';
 import { Terminal, type TerminalState } from './ui/Terminal';
 import { useHostReachable } from './ui/UnreachableBanner';
 import { ApiError, get, link, post, sessionsChanged } from './api';
-import { closeSheet, openSheet, push } from './nav';
+import { closeSheet, current, nav, openSheet, push, replace } from './nav';
 import { loadProjects, projectList, type Project } from './projects';
 import { Store, useStore } from './store';
 import { lastTermSize } from './termsize';
@@ -28,7 +28,7 @@ export type SessionStatus = 'working' | 'needs_you' | 'done' | 'failed' | 'ended
 
 export interface Session {
   id: string; project: string; worktree?: string; started: string;
-  /** Set while a session the Console started runs: only those open a Terminal screen. */
+  /** Set while a session the Console started runs. */
   tmux?: string;
   /** Started by the Console (else in Ghostty, Termius…). */
   owned: boolean;
@@ -40,6 +40,12 @@ export interface Session {
   changed: string;
   /** The command it waits to run, while the owner can answer from here. */
   ask?: Ask;
+  /** Set for a session in the owner's own tmux that can open as a Terminal screen. */
+  openable?: boolean;
+  /** Why a session the Console did not start cannot open. */
+  why?: string;
+  /** For one of those that /clear ended: the row of the session it started in the same pane. */
+  next?: string;
 }
 interface SessionList { sessions: Session[]; session?: Session }
 
@@ -63,7 +69,8 @@ sessionList.subscribe((list) => {
   const live = (list ?? []).filter(running);
   const needs = live.filter((x) => x.status === 'needs_you').sort(newest);
   // Every running row, in the order a Project's screen lists them; then Needs you in the board's.
-  const now = [live.map((x) => x.id), needs.map((x) => `${x.id} ${x.ask?.id ?? ''}`)].join(';');
+  // A line that comes or goes under a row (why it cannot open) moves the ones below it.
+  const now = [live.map((x) => `${x.id} ${x.why ?? ''}`), needs.map((x) => `${x.id} ${x.ask?.id ?? ''} ${x.openable ?? ''}`)].join(';');
   if (now !== rows) { rows = now; moved(); }
 });
 let was = link.value;
@@ -120,8 +127,11 @@ const MODES: Record<string, string> = {
 };
 
 export const running = (x: Session) => x.status !== 'ended';
-/** A row opens the Terminal screen only for a running session the Console started. */
-const opens = (x: Session) => x.owned && !!x.tmux && running(x);
+/**
+ * A row opens the Terminal screen for a running session the Console started, or for one in the owner's
+ * own tmux that the Host says can open.
+ */
+const opens = (x: Session) => running(x) && (x.owned ? !!x.tmux : !!x.openable);
 
 function projectOf(x: Session): Project | undefined {
   const l = projectList.value;
@@ -136,14 +146,16 @@ function useMinuteTick() {
 }
 
 /**
- * One session: its title, Session status with mode and age, and what it is doing or last said. A
- * running session the Console started opens its Terminal screen and can be ended; others only show.
+ * One session: its title, Session status with mode and age, and what it is doing or last said. A row
+ * that opens (see opens) leads to the Terminal screen; only a session the Console started can be ended.
  * While it waits to run a command, the command shows under it with Deny and Allow.
  */
 function SessionRow({ x, title }: { x: Session; title: string }) {
   const online = useHostReachable();
-  // An ended session of a Project (listed or hidden) can be resumed.
-  const resumable = x.status === 'ended' && !!projectOf(x);
+  // An ended session of a Project (listed or hidden) can be resumed. Not one /clear ended while the
+  // session it started runs: Claude is still in that pane.
+  const followed = !!useStore(sessionList)?.some((s) => s.id === x.next && running(s));
+  const resumable = x.status === 'ended' && !followed && !!projectOf(x);
   const r = useResume(x.project, x.id);
   const answer = useAnswer(x.id);
   const waits = x.ask ? { ...x, ask: x.ask } : undefined;
@@ -163,7 +175,8 @@ function SessionRow({ x, title }: { x: Session; title: string }) {
         <span class="row-meta"><StatusLabel status={st.shape} word={meta ? `${st.word} · ${meta}` : st.word} pulse={pulse} key={x.status} /></span>
         {/* While the command shows below, Claude's one-line description of it does not. */}
         {x.detail && !x.ask && <span class="row-meta ellip">{x.detail}</span>}
-        {x.status === 'needs_you' && !x.owned && !x.ask && <span class="row-meta">Answer in the terminal on the Host.</span>}
+        {!x.owned && running(x) && x.why ? <span class="row-meta">{x.why}</span>
+          : x.status === 'needs_you' && !x.owned && !x.ask && !x.openable && <span class="row-meta">Answer in the terminal on the Host.</span>}
         {r.err && <FieldError reason={r.err} />}
       </Text>
     </>
@@ -171,9 +184,15 @@ function SessionRow({ x, title }: { x: Session; title: string }) {
   return (
     <div class="row">
       {opens(x)
-        ? <button type="button" class="row-main" onClick={() => push({ s: 'session', id: x.id })}>{body}</button>
+        ? (
+          <button type="button" class="row-main" onClick={() => push({ s: 'session', id: x.id })}>
+            {body}
+            {/* With no End beside it, a chevron says the row opens. */}
+            {!x.owned && <Icon of={ChevronRight} class="row-chev" />}
+          </button>
+        )
         : <div class="row-main">{body}</div>}
-      {opens(x) && (
+      {x.owned && opens(x) && (
         <span class="row-trail">
           <button type="button" class="btn" onClick={() => openSheet({ s: 'endSession', id: x.id })} disabled={!online}
             aria-label={`End ${title}`}>
@@ -438,7 +457,7 @@ export function EndSessionSheet({ open, id }: { open: boolean; id: string }) {
 }
 
 // ---- the Terminal screen -------------------------------------------------------------------------
-export function SessionScreen({ id }: { id: string }) {
+export function SessionScreen({ id, seen = [] }: { id: string; seen?: string[] }) {
   const list = useSessions();
   const online = useHostReachable();
   const err = useStore(loadError);
@@ -447,17 +466,46 @@ export function SessionScreen({ id }: { id: string }) {
   const onState = (s: TerminalState, reason?: string) => { setState(s); setWhy(reason ?? ''); };
   // The session as last seen, so an ended one keeps its Project's name in the app bar.
   const last = useRef<Session | undefined>(undefined);
-  const x = list?.find((s) => s.id === id && opens(s));
-  if (x) last.current = x;
+  const row = list?.find((s) => s.id === id);
+  // A running row in the owner's tmux shows the screen even before the Host says it can open: the
+  // Host decides at the attach, and a row /clear just started is not checked yet.
+  const shows = !!row && (opens(row) || (!row.owned && running(row)));
+  if (shows) last.current = row;
+  // Such a session keeps its view while the row it was opened from ends or goes: while connected only
+  // the Host's close says it ended. Not connected, its row decides, since the Host refuses an ended one
+  // with no close the page can read.
+  const x = shows ? row : last.current?.owned === false && state === 'open' ? last.current : undefined;
   const p = last.current && projectOf(last.current);
   const ended = state === 'ended' || (list && !x);
+  // /clear started the next session in the same pane: this screen becomes that one's. Each session
+  // once, so no list can send it round in circles.
+  const followed = row?.owned === false ? row.next : undefined;
+  const next = followed && followed !== id && !seen.includes(followed) ? followed : undefined;
+  useEffect(() => {
+    const s = current(nav.value);
+    if (next && s.s === 'session' && s.id === id) replace({ s: 'session', id: next, seen: [...seen, id] });
+  }, [next]);
+  // The Console's own sessions are in Projects; one from elsewhere may not be.
+  const name = (s: Session) => (s.owned ? projectOf(s)?.name : projectName(s));
   // Its row on the board, Ended: the same Resume as there, here on the screen that says it ended.
   const gone = list?.find((s) => s.id === id && s.status === 'ended' && projectOf(s));
   const r = useResume(gone?.project ?? '', id, () => setState('connecting'));
 
-  if (ended) {
+  // Console off closed a session in the owner's own tmux: Claude runs on there.
+  if (state === 'off') {
     return (
-      <Page bar={<AppBar pushed title={p?.name ?? 'Claude session'} />}>
+      <Page bar={<AppBar pushed title={(last.current && name(last.current)) ?? 'Claude session'} />}>
+        <Empty icon={Power} title="The Console turned off"
+          body="Claude is still running in your own tmux on the Host. Open it from Sessions once the Console is on again." />
+      </Page>
+    );
+  }
+  if (next) return <Page bar={<AppBar pushed title="Claude session" />}><SkeletonRows rows={3} /></Page>;
+  if (ended) {
+    // A row that was never shown (the screen followed a session that had ended) still names its own.
+    const seen = last.current ?? (row?.owned === false ? row : undefined);
+    return (
+      <Page bar={<AppBar pushed title={(seen && name(seen)) ?? 'Claude session'} />}>
         <Empty icon={SquareTerminal} title="This session has ended"
           body={`Claude exited or its tmux session was closed. ${gone ? 'Resume it, or start' : 'Start'} a new one from its Project.`}>
           {gone && (
@@ -480,18 +528,20 @@ export function SessionScreen({ id }: { id: string }) {
     );
   }
   const sub = (p?.path ?? x.project) + (x.worktree ? ` · ${x.worktree}` : '');
+  // The Host's reason, else why the row says it cannot open.
+  const lost = why || row?.why;
   return (
-    <Page bar={<AppBar pushed title={p?.name ?? x.project} sub={sub} actions={
+    <Page bar={<AppBar pushed title={name(x) ?? x.project} sub={sub} actions={x.owned && (
       <button type="button" class="iconbtn" aria-label="Scrollback" onClick={() => push({ s: 'scrollback', id: x.id })}>
         <Icon of={ScrollText} size="bar" />
       </button>
-    } />}>
+    )} />}>
       {state === 'connecting' && <SkeletonRows rows={3} />}
       {state === 'retrying' && (
-        <Section><p class="card">{`Lost the connection to this session${why ? ` (${why})` : ''}. Reconnecting…`}</p></Section>
+        <Section><p class="card">{`Lost the connection to this session${lost ? ` (${lost})` : ''}. Reconnecting…`}</p></Section>
       )}
       <div class="term-fill" hidden={state !== 'open'}>
-        <Terminal id={x.id} label={`Claude session in ${p?.name ?? x.project}`} readOnly={!online} onState={onState} />
+        <Terminal id={x.id} label={`Claude session in ${name(x) ?? x.project}`} readOnly={!online} attachable={x.owned} onState={onState} />
       </div>
     </Page>
   );

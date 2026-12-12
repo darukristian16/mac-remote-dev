@@ -21,11 +21,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 )
 
 // Status is where a Claude session stands (GLOSSARY: Session status).
@@ -53,12 +52,21 @@ type track struct {
 	changed    time.Time // when status or detail last changed
 	lastEvent  time.Time
 	pane       string // $TMUX_PANE of its last event; empty outside tmux
+	server     string // the tmux server of that pane, kept only for a session the Console does not own
 	transcript string
 	openTools  map[string]bool // PreToolUse without its PostToolUse yet
 	bash       []bashCall      // the Bash ones of openTools with their commands, oldest first
 	asks       []*waiting      // permission prompts held open, oldest first
 	seenMod    time.Time       // the transcript's mtime when it was last read
 	hookID     string          // Claude's current session id (differs from a Console id after /clear)
+	refusal    string          // why an outside session cannot open, once checked; empty if it can
+	checked    bool            // whether refusal has been worked out for the current pane
+	unread     bool            // tmux could not be read for the current pane: try again only in the full check
+	viewHeld   time.Time       // until then, Open refuses with whyViewMade and runs no tmux (holdView)
+	next       string          // the outside row /clear started in this one's pane
+	// The halves of a /clear heard from this outside row and not yet paired: when its SessionEnd said
+	// reason "clear", and when its SessionStart said source "clear".
+	clearEnd, clearStart time.Time
 }
 
 // other is a session the Console did not start, known from its hooks.
@@ -124,12 +132,15 @@ func (s *Supervisor) applyHook(ev HookEvent, pane, tmux string, w *waiting) *tra
 		pane = ""
 	}
 	server, _, _ := strings.Cut(tmux, ",")
+	defer s.claudeExited(ev, server, pane) // after the lock is let go, also for an end of no known row
 	now := s.o.Now()
 	s.mu.Lock()
-	if server == "" || s.socket == "" || filepath.Clean(server) != filepath.Clean(s.socket) {
-		pane = ""
+	// Only a pane on the Console's own tmux server can match a session the Console started.
+	ownPane := pane
+	if server == "" || !s.isOwnServerLocked(server) {
+		ownPane = ""
 	}
-	t, owned := s.trackFor(ev, pane, now)
+	t, owned := s.trackFor(ev, ownPane, now)
 	if t == nil {
 		s.mu.Unlock()
 		return nil
@@ -141,8 +152,25 @@ func (s *Supervisor) applyHook(ev HookEvent, pane, tmux string, w *waiting) *tra
 		showOldest(t)
 	}
 	t.lastEvent = now
-	if pane != "" {
-		t.pane = pane
+	moved, linked := false, false
+	if owned {
+		if ownPane != "" {
+			t.pane = ownPane
+		}
+	} else {
+		located := pane != "" && filepath.IsAbs(server) && !strings.ContainsRune(server, 0)
+		// An outside session: remember where it runs, on whichever tmux server. One that starts
+		// outside tmux (resumed there) has left the pane it was in.
+		var at, on string
+		if located {
+			at, on = pane, filepath.Clean(server)
+		}
+		if (located || ev.Event == "SessionStart") && (t.pane != at || t.server != on) {
+			t.checked, t.refusal, t.unread, t.viewHeld = false, "", false, time.Time{}
+			t.pane, t.server = at, on
+			moved = true // what the row says about opening no longer holds: the page is told
+		}
+		linked = s.heardClear(ev, t, located, now)
 	}
 	if ev.TranscriptPath != "" {
 		t.transcript = ev.TranscriptPath
@@ -151,12 +179,108 @@ func (s *Supervisor) applyHook(ev HookEvent, pane, tmux string, w *waiting) *tra
 	if t.status != before.status || t.detail != before.detail {
 		t.changed = now
 	}
-	changed := t.status != before.status || t.detail != before.detail || t.mode != before.mode || oldest(t) != shown
+	changed := moved || linked || t.status != before.status || t.detail != before.detail || t.mode != before.mode || oldest(t) != shown
 	s.mu.Unlock()
 	if changed {
 		s.notify()
 	}
 	return t
+}
+
+// clearGap is the longest between the two hooks /clear sends, one session's end and the next one's
+// start. Each gives up after a second.
+const clearGap = 10 * time.Second
+
+// heardClear records what ev says about a /clear of the outside session ev names, whose track is t,
+// and reports whether the board changed. /clear ends one session with reason "clear" and starts the
+// next with source "clear" (claude 2.1.346); neither names the other, and the hooks are async. So
+// the two are paired when they come from one pane of one tmux server within clearGap of each other,
+// in either order; each half is used once. A start takes the latest end waiting for it. An end takes
+// a start only while one alone waits: with two, a second /clear is under way and whose is whose
+// shows once its end arrives. A session whose end never said "clear" is never linked. located says
+// ev came from a pane. Called with s.mu held.
+func (s *Supervisor) heardClear(ev HookEvent, t *track, located bool, now time.Time) (changed bool) {
+	// Started again other than by /clear (resumed): it follows nothing.
+	if ev.Event == "SessionStart" && ev.Source != "clear" && ev.Source != "compact" {
+		changed = t.next != "" || !t.clearEnd.IsZero()
+		t.next, t.clearEnd, t.clearStart = "", time.Time{}, time.Time{}
+	}
+	ended := ev.Event == "SessionEnd" && ev.Reason == "clear" && t.next == ""
+	started := ev.Event == "SessionStart" && ev.Source == "clear"
+	if !located || !ended && !started {
+		return changed
+	}
+	if ended {
+		t.clearEnd = now
+	} else {
+		t.clearStart = now
+	}
+	if started {
+		me := s.others[ev.SessionID]
+		if from := latestEnd(s.waitingHalves(t, now, true), me); from != nil {
+			s.link(from, me)
+		}
+	}
+	// Ends that now have one start to take, until none is left.
+	for {
+		ends, starts := s.waitingHalves(t, now, true), s.waitingHalves(t, now, false)
+		ends = slices.DeleteFunc(ends, func(o *other) bool { return len(without(starts, o)) != 1 })
+		from := latestEnd(ends, nil)
+		if from == nil {
+			return true // a half is kept in the board file too
+		}
+		s.link(from, without(starts, from)[0])
+	}
+}
+
+// waitingHalves is the outside rows of t's pane with a half of a /clear still to pair, heard within
+// clearGap: their ends, or their starts. Called with s.mu held.
+func (s *Supervisor) waitingHalves(t *track, now time.Time, ends bool) []*other {
+	var out []*other
+	for _, o := range s.others {
+		half := o.t.clearStart
+		if ends {
+			half = o.t.clearEnd
+		}
+		if !o.owned && o.t.pane == t.pane && o.t.server == t.server && !half.IsZero() && now.Sub(half) <= clearGap {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// latestEnd is the row of l, other than not, whose end came last; nil if there is none.
+func latestEnd(l []*other, not *other) (latest *other) {
+	for _, o := range without(l, not) {
+		if latest == nil || o.t.clearEnd.After(latest.t.clearEnd) {
+			latest = o
+		}
+	}
+	return latest
+}
+
+// without is l without the row not.
+func without(l []*other, not *other) []*other {
+	return slices.DeleteFunc(slices.Clone(l), func(o *other) bool { return o == not })
+}
+
+// link records that /clear ended from and started to, using up both halves. Every row of a chain
+// names its newest, so one step follows it. Called with s.mu held.
+func (s *Supervisor) link(from, to *other) {
+	from.t.clearEnd, to.t.clearStart = time.Time{}, time.Time{}
+	newest := to.s.ID
+	if to.t.next != "" {
+		newest = to.t.next
+	}
+	if newest == from.s.ID {
+		return
+	}
+	for _, o := range s.others {
+		if o.t.next == from.s.ID && o.s.ID != newest {
+			o.t.next = newest
+		}
+	}
+	from.t.next = newest
 }
 
 // trackFor finds or makes the track an event belongs to. Called with s.mu held.
@@ -344,6 +468,8 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 		owned bool
 		path  string
 		pane  string
+		serv  string
+		probe bool // inspect the pane this round
 	}
 	var jobs []job
 	s.mu.Lock()
@@ -354,7 +480,8 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 	}
 	for _, o := range s.others {
 		if o.t.status != Ended {
-			jobs = append(jobs, job{t: o.t, path: o.t.transcript, pane: o.t.pane})
+			jobs = append(jobs, job{t: o.t, path: o.t.transcript, pane: o.t.pane, serv: o.t.server,
+				probe: o.t.pane != "" && (panesToo || !o.t.checked && !o.t.unread)})
 		}
 	}
 	s.mu.Unlock()
@@ -365,9 +492,9 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 		if fi, err := os.Stat(j.path); err == nil {
 			mod = fi.ModTime()
 		}
-		gone := false
-		if !j.owned && j.pane != "" && panesToo {
-			gone = s.paneGone(ctx, j.pane)
+		gone, probed, why := false, false, ""
+		if j.probe {
+			gone, why, probed = s.probePane(ctx, j.t, j.serv, j.pane)
 		}
 		interrupted := false
 		s.mu.Lock()
@@ -382,6 +509,14 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 		before := t.status
 		if readTail {
 			t.seenMod = mod
+		}
+		if j.probe && t.pane == j.pane && t.server == j.serv {
+			if probed {
+				if t.opening(why) {
+					changed = true // the row shows it, so the board is read again
+				}
+			}
+			t.unread = !probed
 		}
 		last := t.lastEvent
 		if mod.After(last) {
@@ -415,17 +550,40 @@ func (s *Supervisor) check(ctx context.Context, panesToo bool) {
 	}
 }
 
-// paneGone reports whether tmux says the pane no longer exists. Any other answer keeps it.
-func (s *Supervisor) paneGone(ctx context.Context, pane string) bool {
-	res, err := s.o.Programs.Run(ctx, "", hostprog.Tmux, "-u", "display-message", "-p", "-t", pane, "#{pane_id}")
-	if err != nil {
-		return false
+// opening records what tmux said about opening t's pane, and reports whether that is news. Called
+// with s.mu held.
+func (t *track) opening(why string) (news bool) {
+	news = !t.checked || t.refusal != why
+	t.refusal, t.checked = why, true
+	return news
+}
+
+// probePane looks at t's pane: whether Claude left it, and why it cannot open if so. probed is false
+// when nothing could be learned; what we know stays.
+func (s *Supervisor) probePane(ctx context.Context, t *track, server, pane string) (gone bool, why string, probed bool) {
+	switch s.serverRefusal(server) {
+	case whyLeft:
+		return true, whyLeft, true // its socket is gone: the server stopped, the pane with it
+	case whyForeignTmux:
+		return false, whyForeignTmux, true // not the owner's tmux: do not run it at all
 	}
-	if res.ExitCode == 0 {
-		return false
+	f, ok := s.inspect(ctx, server, pane)
+	if !ok {
+		return false, "", false
 	}
-	msg := string(res.Stderr)
-	return strings.Contains(msg, "can't find pane") || strings.Contains(msg, "no server running")
+	if f.left() {
+		return true, whyLeft, true
+	}
+	why = s.refusal(server, f)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case why == whyConsoleView && s.inItsView(t, server, pane, f):
+		why = "" // the owner ended their session: Claude runs on in t's own open view
+	case why == "" && s.o.Now().Before(t.viewHeld):
+		why = whyViewMade
+	}
+	return false, why, true
 }
 
 // tailBytes is how much of a transcript's end is read to find its last entry.
@@ -538,7 +696,7 @@ func (s *Supervisor) trimEnded() {
 }
 
 func withTrack(x Session, t *track, owned bool) Session {
-	x.Owned, x.Ask = owned, nil
+	x.Owned, x.Ask, x.Next = owned, nil, ""
 	if t == nil {
 		x.Status, x.Changed = Done, x.Started
 		return x
@@ -547,6 +705,17 @@ func withTrack(x Session, t *track, owned bool) Session {
 	if w := oldest(t); w != nil {
 		a := w.ask
 		x.Ask = &a
+	}
+	x.Openable, x.Why, x.Next = false, "", t.next
+	if !owned && t.status != Ended {
+		switch {
+		case t.pane == "":
+			x.Why = whyNoTmux
+		case t.refusal != "":
+			x.Why = t.refusal
+		case t.checked:
+			x.Openable = true
+		}
 	}
 	return x
 }
