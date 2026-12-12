@@ -32,14 +32,16 @@ done
 test.afterEach(async () => {
   // A hook still waiting for an answer is this test's own to stop.
   for (const p of waiting.splice(0)) if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL');
+  // The Console first: a start a test left on its way still runs tmux, and would make the server again
+  // after it was killed.
+  await c.stop();
   try { execFileSync(join(c.fakes, 'tmux'), ['kill-server'], { stdio: 'ignore' }); } catch { /* none left */ }
   for (const o of owners.splice(0)) {
     try { execFileSync(TMUX!, ['-S', o.sock, 'kill-server'], { stdio: 'ignore' }); } catch { /* none left */ }
     rmSync(o.dir, { recursive: true, force: true });
   }
-  await c.stop(); cleanup(c);
-  // tmux can leave a killed server's socket file behind, where -L puts it. After the Console has
-  // stopped, so nothing runs tmux there again.
+  cleanup(c);
+  // tmux can leave a killed server's socket file behind, where -L puts it.
   rmSync(join(realpathSync(process.env.TMUX_TMPDIR || '/tmp'), `tmux-${process.getuid!()}`, sock), { force: true });
 });
 
@@ -1126,15 +1128,16 @@ test.describe('outside sessions', () => {
   /**
    * The owner's tmux, on a server apart from the Console's: session odoo-dev with a shell window
    * (current) and Claude's window. The stand-in there answers in capitals, which the terminal's echo of
-   * the typing never does; ^C returns its pane to the shell.
+   * the typing never does; ^C returns its pane to the shell. Each pane runs a command, never a login
+   * shell.
    */
   async function ownerTmux() {
     const dir = mkdtempSync(join(tmpdir(), 'cvo'));
     const sock = join(dir, 's');
     owners.push({ dir, sock });
     const run = (...args: string[]) => execFileSync(TMUX!, ['-S', sock, '-f', '/dev/null', ...args], { env: noTmux() }).toString().trim();
-    run('new-session', '-d', '-s', 'odoo-dev', '-n', 'shell', 'sh');
-    const pane = run('new-window', '-d', '-t', 'odoo-dev:', '-n', 'claude', '-P', '-F', '#{pane_id}', 'sh');
+    run('new-session', '-d', '-s', 'odoo-dev', '-n', 'shell', 'sleep', '600');
+    const pane = run('new-window', '-d', '-t', 'odoo-dev:', '-n', 'claude', '-P', '-F', '#{pane_id}', 'sh', '-i');
     run('send-keys', '-t', pane, "echo 'Claude stand-in ready'; tr a-z A-Z", 'Enter');
     await expect.poll(() => run('display-message', '-p', '-t', pane, '#{pane_current_command}')).toBe('tr');
     return { run, at: { sock, pane } };
@@ -1241,7 +1244,7 @@ test.describe('outside sessions', () => {
 
   test('A refused outside session shows why and has no Open', async ({ page }) => {
     const { run, at } = await ownerTmux();
-    run('split-window', '-t', at.pane, 'sh'); // the new pane is the active one, not Claude's
+    run('split-window', '-t', at.pane, 'sleep', '600'); // the new pane is the active one, not Claude's
     await page.goto(c.url);
     await tab(page, 'Sessions').click();
     hook(OUTSIDE, '02-prompt.json', 'app', at);
@@ -1370,7 +1373,7 @@ test.describe('outside sessions', () => {
   test('A split of Claude\'s window takes the screen off it until Claude has its window again', async ({ page }) => {
     const { run, at } = await openOutside(page);
     await watchForEnded(page);
-    const other = run('split-window', '-t', at.pane, '-P', '-F', '#{pane_id}', 'sh'); // the new pane is the active one
+    const other = run('split-window', '-t', at.pane, '-P', '-F', '#{pane_id}', 'sleep', '600'); // the new pane is the active one
     await expect(page.getByText('Lost the connection to this session (Claude shares its window with other panes). Reconnecting…')).toBeVisible();
     await expect(page.locator('.term-fill')).toBeHidden();
     run('kill-pane', '-t', other);
@@ -1378,12 +1381,21 @@ test.describe('outside sessions', () => {
     expect(await sawEnded(page)).toBe(false);
   });
 
-  test('When the owner moves Claude\'s window, the screen comes back on it', async ({ page }) => {
+  test('When the owner moves Claude\'s window, the screen stays on it', async ({ page }) => {
     const { run } = await openOutside(page);
     await watchForEnded(page);
+    await page.evaluate(() => {
+      const w = window as unknown as { sawLost?: boolean };
+      new MutationObserver(() => { if (document.body.textContent?.includes('Lost the connection')) w.sawLost = true; })
+        .observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
     run('move-window', '-s', '=odoo-dev:claude', '-t', '=odoo-dev:7');
+    run('new-session', '-d', '-s', 'elsewhere', 'sleep', '600');
+    run('move-window', '-s', '=odoo-dev:7', '-t', '=elsewhere:');
+    await page.waitForTimeout(500); // several of the Host's checks
     await send(page, 'after the move');
     expect(await sawEnded(page)).toBe(false);
+    expect(await page.evaluate(() => !!(window as unknown as { sawLost?: boolean }).sawLost)).toBe(false);
   });
 
   test('When the owner joins Claude\'s pane to another window, the screen says it is shared', async ({ page }) => {
