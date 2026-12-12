@@ -108,7 +108,10 @@ func TestOffIsRefusedInsideAConsoleSession(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	t.Cleanup(func() { _ = exec.Command(wrapper, "kill-server").Run() })
+	t.Cleanup(func() {
+		_ = exec.Command(wrapper, "kill-server").Run()
+		removeSocket(sock)
+	})
 	mine := tmux("new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "cs-aaaaaaaa", "sleep 600")
 	tmux("set-option", "-t", "cs-aaaaaaaa", "@console-session", "aaaaaaaa-0000-4000-8000-000000000000")
 	owners := tmux("new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "main", "sleep 600")
@@ -126,4 +129,14 @@ func TestOffIsRefusedInsideAConsoleSession(t *testing.T) {
 	if out, code := consoleIn(t, owners, f, home, "off"); code != 0 {
 		t.Fatalf("off in the owner's own tmux session: %d %q", code, out)
 	}
+}
+
+// removeSocket removes the socket file of the tmux server named -L name, which tmux can leave behind
+// after kill-server. It does not ask tmux where it is: the server has often exited by now.
+func removeSocket(name string) {
+	dir := os.Getenv("TMUX_TMPDIR")
+	if dir == "" {
+		dir = "/tmp"
+	}
+	_ = os.Remove(filepath.Join(dir, fmt.Sprintf("tmux-%d", os.Getuid()), name))
 }
