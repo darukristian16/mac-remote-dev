@@ -44,16 +44,16 @@ Claude sessions started in the owner's own tmux (Ghostty or Termius, e.g. `odoo-
 
 **Locking the keys (measured, tmux 3.8, with a root binding `bind -n M-Right next-window` in the owner's config):** by default Alt-Right and prefix+n both switched windows from the view. With `prefix None` alone Alt-Right still did. With `prefix None`, `prefix2 None` and `key-table cvnone` neither moved the view, and Alt-Right, ^B n, ⇧Tab and text all reached the pane unchanged. No `cvnone` binding is needed: the Console adds no key bindings. Tests pin this.
 
-**Close:** while a view is open the Console checks the pane once a second and also reacts to hooks. It closes the WebSocket with the "session ended" code and kills the view session when the pane is gone or back at a shell. `SessionEnd` alone does not close it, so `/clear` keeps the view. The Terminal screen then shows the existing ended state. On Console start and on `console off`, it removes any `cv-*` session on the outside servers it has recorded (belt and braces next to `destroy-unattached`). It never kills or detaches anything that is not `cv-*`.
+**Close:** while a view is open the Console checks the pane once a second; no hook closes a view. It closes the WebSocket with the "session ended" code and kills the view session when the pane is gone or back at a shell. `SessionEnd` alone does not close it, so `/clear` keeps the view. `/clear` sends `SessionEnd` with reason `clear`, then `SessionStart` with source `clear` (claude 2.1.346); the Console pairs the two from one pane, links the old row to the new one, and the Phone's screen follows. Known limit: the Project screen's Past sessions still offers Resume for the conversation from before the `/clear`. The Terminal screen then shows the existing ended state. On Console start and on `console off`, it removes any `cv-*` session on the outside servers it has recorded (belt and braces next to `destroy-unattached`). It never kills or detaches anything that is not `cv-*`.
 
 **Board:** an outside tmux session shows Open. A session with no `$TMUX` shows "Started outside tmux. Start it with the cc alias to open it here." and no Open. A refused one shows its reason, no Open.
 
-**Docs:** runbook adds the `cc` alias (`tmux new -A -s cc-$(basename $PWD) claude`), how a tmux-hosted session shows up, and the sizing behaviour above. SPEC line "does not attach a Terminal screen to a pane it does not own" and ADR 0006 are amended.
+**Docs:** runbook adds the `cc` alias (`tmux new -A -s "cc-$(basename "$PWD" | tr .: __)" claude`), how a tmux-hosted session shows up, and the sizing behaviour above. SPEC line "does not attach a Terminal screen to a pane it does not own" and ADR 0006 are amended.
 
 ## Tests
 
 - Go, two real tmux servers on private sockets (the Console's and an "owner" one): open an outside pane, the owner's sessions and windows are unchanged after; Claude (a fake program) exits, so the view closes and the screen reports ended; a pane gone does the same.
-- Refused: `$TMUX` pointing at a regular file, a symlink, another user's, world-writable or group-writable-outside-a-private-folder socket, the Console's own socket, or a pane id that exists only on the other server.
+- Refused: `$TMUX` pointing at a regular file, a symlink, another user's, world-writable or group-writable-outside-a-private-folder socket, or a pane id that exists only on the other server. The Console's own socket is not refused: it is trusted (Validation, 1).
 - Keys: a root binding in the owner's config does not reach another window from the view; Esc and ⇧Tab arrive unchanged.
 - Cleanup: Console restart and off remove `cv-*` and never touch other sessions.
 - Playwright: Open on an outside row; a no-tmux row has no Open and says why; a refused row says why.
