@@ -6,6 +6,7 @@ import { Shell } from './ui/Shell';
 import { AppearanceSheet, renderScreen, screenKey } from './screens';
 import { AddProjectSheet } from './projects';
 import { AllowSheet } from './ask';
+import { NotificationsSheet, startNotify } from './notify';
 import { EndSessionSheet, NewSessionSheet, sessionList, useSessions } from './sessions';
 import { current, nav, startNav, type Sheet } from './nav';
 import { connect } from './api';
@@ -35,6 +36,7 @@ function App() {
   if (n.sheet) lastSheet.current = n.sheet;
   const ls = lastSheet.current;
   const sheet = ls?.s === 'appearance' ? <AppearanceSheet open={!!n.sheet} />
+    : ls?.s === 'notifications' ? <NotificationsSheet open={!!n.sheet} />
     : ls?.s === 'addProject' ? <AddProjectSheet open={!!n.sheet} />
     : ls?.s === 'newSession' ? <NewSessionSheet open={!!n.sheet} path={ls.path} />
     : ls?.s === 'endSession' ? <EndSessionSheet open={!!n.sheet} id={ls.id} />
@@ -49,5 +51,6 @@ function App() {
 
 startTheme();
 startNav();
+startNotify();
 connect();
 render(<App />, document.getElementById('app')!);

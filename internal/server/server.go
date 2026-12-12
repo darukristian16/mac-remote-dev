@@ -33,6 +33,9 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/transcripts"
 )
 
+// Go does not know the manifest's type, and the browser should not have to guess it.
+func init() { _ = mime.AddExtensionType(".webmanifest", "application/manifest+json") }
+
 // Config is everything the handler depends on. Nothing in it reaches the Host except Programs.
 type Config struct {
 	// Resolver says which device sent each request; Allow lists the device names that may use the Console.

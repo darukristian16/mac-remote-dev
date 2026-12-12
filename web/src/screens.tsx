@@ -4,7 +4,7 @@
  */
 import type { LucideIcon } from 'lucide-preact';
 import { useEffect, useState } from 'preact/hooks';
-import { Boxes, ChevronRight, Folder, House, Monitor, Moon, Palette, Scale, Sun } from 'lucide-preact';
+import { Bell, Boxes, ChevronRight, Folder, House, Monitor, Moon, Palette, Scale, Sun } from 'lucide-preact';
 import { AppBar } from './ui/AppBar';
 import { Icon } from './ui/Icon';
 import { Empty, NavRow, Page, Section } from './ui/Page';
@@ -15,6 +15,7 @@ import { HiddenProjects, ProjectScreen, Projects } from './projects';
 import { ScrollbackScreen, SessionScreen, SessionsBoard } from './sessions';
 import { getText, hostInfo, link } from './api';
 import { openSheet, push, type Screen } from './nav';
+import { notify, NOTIFY_WORD } from './notify';
 import { useStore } from './store';
 import { setTheme, theme, type ThemeChoice } from './theme';
 
@@ -61,6 +62,7 @@ const THEME_WORD: Record<ThemeChoice, string> = { auto: 'Auto', dark: 'Dark', li
 function Host() {
   const info = useStore(hostInfo);
   const t = useStore(theme);
+  const n = useStore(notify);
   return (
     <Page bar={<AppBar pushed title="Host" sub={info?.name} />}>
       <Section>
@@ -73,6 +75,7 @@ function Host() {
       <Section title="This device">
         <div class="list">
           <NavRow icon={Palette} title="Appearance" value={THEME_WORD[t]} onClick={() => openSheet({ s: 'appearance' })} />
+          <NavRow icon={Bell} title="Notifications" value={NOTIFY_WORD[n]} onClick={() => openSheet({ s: 'notifications' })} />
           <NavRow icon={Scale} title="Licences" onClick={() => push({ s: 'licences' })} />
         </div>
       </Section>
