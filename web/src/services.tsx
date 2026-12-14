@@ -5,6 +5,7 @@
 import { useEffect } from 'preact/hooks';
 import { Boxes, Container, Play, RotateCw, Square } from 'lucide-preact';
 import { get, link, post, servicesChanged } from './api';
+import { Logs } from './logs';
 import { push } from './nav';
 import { useMinuteTick } from './sessions';
 import { Store, useStore } from './store';
@@ -141,7 +142,12 @@ function ServiceRow({ x }: { x: Service }) {
             label={`Restart ${x.name}`} onClick={() => act(x, 'restart')}>Restart</ActionButton>
         </span>
       )}
-      {why && <div class="ask-err"><FieldError reason={why} /></div>}
+      {why && (
+        <div class="ask-err">
+          <FieldError reason={why} />
+          <button type="button" class="btn" onClick={() => push({ s: 'service', id: x.id })} aria-label={`Logs of ${x.name}`}>Logs</button>
+        </div>
+      )}
     </div>
   );
 }
@@ -226,6 +232,7 @@ export function ServiceScreen({ id }: { id: string }) {
           )}
         </div>
       </Section>
+      <Logs id={x.id} up={up} />
     </Page>
   );
 }

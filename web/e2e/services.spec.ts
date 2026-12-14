@@ -127,3 +127,56 @@ test('a notification about a container opens its screen', async ({ page }) => {
   await page.goto(`${c.url}/?open=service:${id('f')}`);
   await expect(title(page)).toHaveText('Services');
 });
+
+const logLine = (n: number, text = `line ${n}`) => `2026-01-02T03:${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}.000000000Z ${text}\n`;
+
+/** A container screen whose log has count lines and stays open. */
+async function openLog(page: Page, count: number) {
+  writeFileSync(join(c.fakes, 'logs.stream'), Array.from({ length: count }, (_, i) => logLine(i)).join(''));
+  docker(shop(), [{ args: ['logs'], follow: 'logs.stream' }]);
+  await openServices(page);
+  await row(page, 'api').getByRole('button').first().click();
+  return page.getByRole('log', { name: 'Logs' });
+}
+const append = (text: string) => appendFileSync(join(c.fakes, 'logs.stream'), text);
+const fromEnd = (log: ReturnType<Page['getByRole']>) => log.evaluate((e) => Math.round(e.scrollHeight - e.scrollTop - e.clientHeight));
+
+test('the log follows its newest line, stays put once scrolled up, and Live goes back', async ({ page }) => {
+  const log = await openLog(page, 200);
+  await expect(log).toContainText('line 199');
+  await expect.poll(() => fromEnd(log)).toBeLessThan(8);
+  await expect(page.getByRole('button', { name: 'Live' })).toHaveCount(0);
+  append(logLine(200, 'newest one'));
+  await expect(log).toContainText('newest one');
+  await expect.poll(() => fromEnd(log)).toBeLessThan(8);
+
+  await log.evaluate((e) => { e.scrollTop = 0; });
+  await expect(page.getByRole('button', { name: 'Live' })).toBeVisible();
+  append(logLine(201, 'while away'));
+  await expect(log).toContainText('while away');
+  expect(await log.evaluate((e) => e.scrollTop)).toBe(0);
+
+  await page.getByRole('button', { name: 'Live' }).click();
+  await expect.poll(() => fromEnd(log)).toBeLessThan(8);
+  await expect(page.getByRole('button', { name: 'Live' })).toHaveCount(0);
+});
+
+test('a log is shown as text, and says when the container is not running', async ({ page }) => {
+  writeFileSync(join(c.fakes, 'logs.stream'), '');
+  docker(shop(), [{ args: ['logs'], stdout: logLine(1, '<img src=x onerror=alert(1)> \u001b[31mred\u001b[0m') }]);
+  await openServices(page);
+  await row(page, 'migrate').getByRole('button').first().click();
+  const log = page.getByRole('log', { name: 'Logs' });
+  await expect(log).toContainText('<img src=x onerror=alert(1)> red');
+  await expect(log.locator('img')).toHaveCount(0);
+  await expect(page.locator('main')).toContainText('Not running');
+});
+
+test('a failed restart on the list leads to the logs', async ({ page }) => {
+  docker(shop(), [{ args: ['restart'], stderr: 'Error response from daemon: port is already allocated\n', exit: 1 }]);
+  await openServices(page);
+  await page.getByRole('button', { name: 'Restart worker' }).click();
+  await page.getByRole('button', { name: 'Logs of worker' }).click();
+  await expect(title(page)).toHaveText('worker');
+  await expect(page.getByRole('log', { name: 'Logs' })).toBeVisible();
+});
