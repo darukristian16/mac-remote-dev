@@ -34,20 +34,27 @@ export function Logs({ id, up }: { id: string; up: boolean }) {
     const since = last.current ? `?since=${encodeURIComponent(last.current)}` : '';
     const es = new EventSource(`/api/services/${encodeURIComponent(id)}/logs${since}`);
     setEnded(false);
-    setErr('');
     es.onopen = () => setLines((l) => l ?? []);
     es.addEventListener('lines', (e) => {
       const sent = JSON.parse((e as MessageEvent).data) as Sent[];
+      setErr('');
       last.current = sent[sent.length - 1].t;
       const add = sent.map((x) => ({ n: count.current++, at: time.format(new Date(x.t)), s: x.s }));
       setLines((l) => [...(l ?? []), ...add].slice(-KEEP));
     });
-    es.addEventListener('end', () => { es.close(); setLines((l) => l ?? []); setEnded(true); });
+    es.addEventListener('end', () => { es.close(); setErr(''); setLines((l) => l ?? []); setEnded(true); });
     es.addEventListener('fail', (e) => { es.close(); setErr((JSON.parse((e as MessageEvent).data) as { error: string }).error); });
     // A dropped connection is retried by the browser, from the last line; a refusal is not.
     es.onerror = () => { if (es.readyState === EventSource.CLOSED) setErr('The log could not be opened.'); };
     return () => es.close();
   }, [id, opening]);
+
+  // What failed may pass (a Console just started, Docker restarting): try again while the screen is open.
+  useEffect(() => {
+    if (!err) return;
+    const t = setTimeout(() => setOpening((n) => n + 1), 5000);
+    return () => clearTimeout(t);
+  }, [err, opening]);
 
   // The container is up again after its log ended: go on. A moment later, for one that keeps restarting.
   useEffect(() => {
@@ -76,7 +83,7 @@ export function Logs({ id, up }: { id: string; up: boolean }) {
   };
 
   return (
-    <Section title="Logs" action={<span class="meta">{up && !ended ? 'Following' : 'Not running'}</span>}>
+    <Section title="Logs" action={<span class="meta">{!up ? 'Not running' : err ? '' : away ? 'Scrolled up' : 'Following'}</span>}>
       {err && <FieldError reason={err} />}
       {lines === null ? (!err && <SkeletonRows rows={3} />) : (
         <div class="logs">

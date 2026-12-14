@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/darukristian16/mac-remote-dev/internal/services"
 )
@@ -75,6 +76,8 @@ func (s *srv) serviceLogs(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		// A Phone that has gone must not hold `docker logs` until TCP gives up.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(20 * time.Second))
 		if at != "" {
 			at = "id: " + at + "\n"
 		}

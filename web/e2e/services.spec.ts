@@ -180,3 +180,13 @@ test('a failed restart on the list leads to the logs', async ({ page }) => {
   await expect(title(page)).toHaveText('worker');
   await expect(page.getByRole('log', { name: 'Logs' })).toBeVisible();
 });
+
+test('a log that could not be read is tried again', async ({ page }) => {
+  docker(shop(), [{ args: ['logs'], stderr: 'Error response from daemon: try later\n', exit: 1, times: 1 },
+    { args: ['logs'], stdout: logLine(1, 'here now') }]);
+  await openServices(page);
+  await row(page, 'api').getByRole('button').first().click();
+  await expect(page.getByRole('alert')).toContainText('try later');
+  await expect(page.getByRole('log', { name: 'Logs' })).toContainText('here now', { timeout: 10_000 });
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});

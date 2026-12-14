@@ -36,8 +36,10 @@ func (w *Watcher) Logs(ctx context.Context, id, since string, emit func([]Line) 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	after, err := time.Parse(time.RFC3339Nano, since)
-	args := []string{"logs", "--follow", "--timestamps", "--tail", "500"} // the last 500 to start with
+	// The last 500 to start with. Going on, as many as the page keeps: fewer would leave a hole.
+	args := []string{"logs", "--follow", "--timestamps", "--tail", "500"}
 	if err == nil {
+		args[len(args)-1] = "1500"
 		args = append(args, "--since", after.Format(time.RFC3339Nano))
 	}
 	// One pipe for both: the container's stdout and stderr keep their order, and so do Docker's words.
@@ -149,7 +151,11 @@ func readLine(r *bufio.Reader) (string, error) {
 		}
 		s := strings.TrimRight(string(b), "\r\n")
 		if cut {
-			for len(s) > 0 && !utf8.ValidString(s[max(0, len(s)-4):]) {
+			// The cut may fall inside a character: take off what is left of it.
+			for i := 0; i < utf8.UTFMax && len(s) > 0; i++ {
+				if last, size := utf8.DecodeLastRuneInString(s); last != utf8.RuneError || size != 1 {
+					break
+				}
 				s = s[:len(s)-1]
 			}
 			s += " …"
@@ -178,8 +184,9 @@ func clean(s string) string {
 			if i < len(s) && s[i] == 0x1b {
 				i++
 			}
-		case c == 0x1b:
-			i++
+		case c == 0x1b: // ESC, any bytes between 0x20 and 0x2f, and one that ends it, such as ESC ( B
+			for i++; i < len(s) && s[i] >= 0x20 && s[i] <= 0x2f; i++ {
+			}
 		case c < 0x20 && c != '\t', c == 0x7f:
 		default:
 			out.WriteByte(c)

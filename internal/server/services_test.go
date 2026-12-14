@@ -514,7 +514,8 @@ func TestContainerLogsGoOnFromWhereTheyWere(t *testing.T) {
 	}
 	calls := c.Fakes.Calls("docker")
 	if !slices.ContainsFunc(calls, func(x testkit.Call) bool {
-		return slices.Contains(x.Args, "--since") && slices.Contains(x.Args, "2026-01-02T03:04:02Z")
+		// As many as the page keeps: fewer would leave a hole after a long sleep.
+		return slices.Contains(x.Args, "--since") && slices.Contains(x.Args, "2026-01-02T03:04:02Z") && slices.Contains(x.Args, "1500")
 	}) {
 		t.Fatal("docker logs was not asked for what came since")
 	}
