@@ -598,7 +598,8 @@ func TestAFloodedLogIsBatchedAndSaysWhatItSkipped(t *testing.T) {
 			lines++
 			last = l.S
 		}
-		if len(got) > 1501 {
+		// With its "skipped" line a batch must fit what the page keeps, or the page drops that line first.
+		if len(got) > 1500 {
 			t.Fatalf("a batch of %d lines", len(got))
 		}
 	}

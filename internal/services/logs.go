@@ -85,7 +85,11 @@ func (w *Watcher) Logs(ctx context.Context, id, since string, emit func([]Line) 
 		}
 		out := waiting
 		if skipped > 0 {
-			out = append([]Line{{waiting[0].At, fmt.Sprintf("… %d lines skipped", skipped)}}, waiting...)
+			word := "lines"
+			if skipped == 1 {
+				word = "line"
+			}
+			out = append([]Line{{waiting[0].At, fmt.Sprintf("… %d %s skipped", skipped, word)}}, waiting...)
 		}
 		err := emit(out)
 		waiting, skipped = nil, 0
@@ -122,7 +126,7 @@ func (w *Watcher) Logs(ctx context.Context, id, since string, emit func([]Line) 
 			}
 			waiting = append(waiting, Line{at, clean(text)})
 			// Sent only on the tick, so a flood cannot redraw the page more than ten times a second.
-			if len(waiting) > keep {
+			if len(waiting) >= keep { // one place is for the line that says how many were skipped
 				waiting, skipped = waiting[1:], skipped+1
 			}
 		case <-tick.C:

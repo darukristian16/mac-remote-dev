@@ -53,9 +53,10 @@ export function Logs({ id, up }: { id: string; up: boolean }) {
   // What failed may pass (a Console just started, Docker restarting): try again while the screen is open.
   useEffect(() => {
     if (!err) return;
-    const t = setTimeout(() => setOpening((n) => n + 1), 5000);
+    // The old reason goes with the retry: one that works may have nothing to say for a long time.
+    const t = setTimeout(() => { setErr(''); setOpening((n) => n + 1); }, 5000);
     return () => clearTimeout(t);
-  }, [err, opening]);
+  }, [err]);
 
   // The container is up again after its log ended: go on. A moment later, for one that keeps restarting.
   useEffect(() => {
