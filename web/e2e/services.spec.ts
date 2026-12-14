@@ -182,8 +182,9 @@ test('a failed restart on the list leads to the logs', async ({ page }) => {
 });
 
 test('a log that could not be read is tried again', async ({ page }) => {
-  docker(shop(), [{ args: ['logs'], stderr: 'Error response from daemon: try later\n', exit: 1, times: 1 },
-    { args: ['logs'], stdout: logLine(1, 'here now') }]);
+  // The first read fails and sets the flag that lets the next one succeed.
+  docker(shop(), [{ args: ['logs'], requires: 'failed-once', stdout: logLine(1, 'here now') },
+    { args: ['logs'], stderr: 'Error response from daemon: try later\n', exit: 1, creates: 'failed-once' }]);
   await openServices(page);
   await row(page, 'api').getByRole('button').first().click();
   await expect(page.getByRole('alert')).toContainText('try later');
