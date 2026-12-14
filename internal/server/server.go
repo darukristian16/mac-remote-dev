@@ -127,6 +127,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /api/push/unsubscribe", s.pushUnsubscribe)
 	mux.HandleFunc("POST /api/push/test", s.pushTest)
 	mux.HandleFunc("GET /api/services", s.listServices)
+	mux.HandleFunc("GET /api/services/{id}/logs", s.serviceLogs)
 	mux.HandleFunc("POST /api/services/group", s.restartGroup)
 	mux.HandleFunc("POST /api/services/{id}/{action}", s.serviceAction)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
