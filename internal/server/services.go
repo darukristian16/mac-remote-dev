@@ -71,6 +71,8 @@ func (s *srv) serviceLogs(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	fl.Flush()
+	// The connection is used again for the page's next request: leave no deadline on it.
+	defer func() { _ = http.NewResponseController(w).SetWriteDeadline(time.Time{}) }()
 	send := func(event, at string, data any) error {
 		b, err := json.Marshal(data)
 		if err != nil {

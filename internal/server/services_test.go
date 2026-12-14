@@ -567,3 +567,42 @@ func TestLeavingTheLogStopsDockerLogs(t *testing.T) {
 		}
 	}
 }
+
+// A container that floods its log sends the page at most ten batches a second, the newest lines, and
+// says how many it left out.
+func TestAFloodedLogIsBatchedAndSaysWhatItSkipped(t *testing.T) {
+	c := servicesConsole(t, shop, testkit.Options{})
+	waitStatuses(t, c, "shop/api=running", "shop/migrate=stopped", "shop/search=running", "Other/loner=stopped")
+	var flood strings.Builder
+	for i := range 6000 {
+		fmt.Fprintf(&flood, "2026-01-02T03:04:05.%09dZ line %d\n", i, i)
+	}
+	docker(t, c.Fakes, shop, testkit.Rule{Args: []string{"logs"}, Stdout: flood.String()})
+	next, _ := logStream(t, c, "/api/services/"+id('a')+"/logs")
+	var batches, lines, skipped int
+	var last string
+	for {
+		name, data := next()
+		if name == "end" {
+			break
+		}
+		var got []struct{ T, S string }
+		must(t, json.Unmarshal([]byte(data), &got))
+		batches++
+		for _, l := range got {
+			var n int
+			if _, err := fmt.Sscanf(l.S, "… %d lines skipped", &n); err == nil {
+				skipped += n
+				continue
+			}
+			lines++
+			last = l.S
+		}
+		if len(got) > 1501 {
+			t.Fatalf("a batch of %d lines", len(got))
+		}
+	}
+	if batches > 20 || lines+skipped != 6000 || last != "line 5999" {
+		t.Fatalf("%d batches, %d lines, %d skipped, last %q", batches, lines, skipped, last)
+	}
+}

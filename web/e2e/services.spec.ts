@@ -191,3 +191,18 @@ test('a log that could not be read is tried again', async ({ page }) => {
   await expect(page.getByRole('log', { name: 'Logs' })).toContainText('here now', { timeout: 10_000 });
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
+
+test('lines do not slide under someone reading further up a full log', async ({ page }) => {
+  const log = await openLog(page, 1500);
+  await expect(log).toContainText('line 1499');
+  await log.evaluate((e) => { e.scrollTop = 0; });
+  await expect(page.getByRole('button', { name: 'Live' })).toBeVisible();
+  append(Array.from({ length: 100 }, (_, i) => logLine(1500 + i)).join(''));
+  await expect(log).toContainText('line 1599');
+  await expect(log.locator(':scope > div').first()).toContainText(/line 0$/);
+  // Back at the newest line, the oldest go again.
+  await page.getByRole('button', { name: 'Live' }).click();
+  append(logLine(1600));
+  await expect(log).toContainText('line 1600');
+  await expect(log.locator(':scope > div')).toHaveCount(1500);
+});

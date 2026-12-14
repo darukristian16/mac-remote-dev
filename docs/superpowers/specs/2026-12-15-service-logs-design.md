@@ -24,6 +24,8 @@ The screen follows the approved phone prototype: a Logs box on the container's s
 - One pipe for stdout and stderr keeps their order. A line without a timestamp is Docker's message.
 - Each batch carries the last line's time as the event id, so the browser's reconnect goes on from
   there; lines at or before it are dropped.
-- Lines are plain text: terminal sequences and control characters removed, cut at 8 KB, batched every
-  100 ms. The page renders them as text only, keeps 1500, and follows until the owner scrolls up.
+- Lines are plain text: terminal sequences and control characters removed, cut at 8 KB, sent every
+  100 ms at most. More than 1500 in that time and the oldest are dropped, with a line saying how many.
+- The page renders them as text only and follows until the owner scrolls up. It keeps 1500, and up to
+  4500 while the owner reads further up, so the text does not slide.
 - Log lines are never written to the Console's log or sent in a notification.

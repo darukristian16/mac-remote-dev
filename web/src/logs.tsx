@@ -40,7 +40,8 @@ export function Logs({ id, up }: { id: string; up: boolean }) {
       setErr('');
       last.current = sent[sent.length - 1].t;
       const add = sent.map((x) => ({ n: count.current++, at: time.format(new Date(x.t)), s: x.s }));
-      setLines((l) => [...(l ?? []), ...add].slice(-KEEP));
+      // While someone reads further up, the oldest stay longer: dropping them slides the text.
+      setLines((l) => [...(l ?? []), ...add].slice(follow.current ? -KEEP : -KEEP * 3));
     });
     es.addEventListener('end', () => { es.close(); setErr(''); setLines((l) => l ?? []); setEnded(true); });
     es.addEventListener('fail', (e) => { es.close(); setErr((JSON.parse((e as MessageEvent).data) as { error: string }).error); });

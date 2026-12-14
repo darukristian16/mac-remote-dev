@@ -3,6 +3,7 @@ package services
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
@@ -20,7 +21,7 @@ type Line struct {
 
 const (
 	lineMax = 8 << 10                // bytes of one line that are kept
-	batch   = 200                    // lines sent at once, at most
+	keep    = 1500                   // lines sent at once, at most: as many as the page keeps
 	gather  = 100 * time.Millisecond // how long lines are gathered before they are sent
 )
 
@@ -56,7 +57,7 @@ func (w *Watcher) Logs(ctx context.Context, id, since string, emit func([]Line) 
 	if err != nil {
 		return err
 	}
-	lines := make(chan string, batch)
+	lines := make(chan string, 256)
 	go func() {
 		defer close(lines)
 		br := bufio.NewReader(r)
@@ -76,13 +77,18 @@ func (w *Watcher) Logs(ctx context.Context, id, since string, emit func([]Line) 
 	}()
 	defer func() { cancel(); _ = cmd.Wait() }()
 	var waiting []Line
-	said := "" // the last line that was Docker's, not the log's
+	skipped := 0 // dropped from the front of waiting: they came faster than the page could show
+	said := ""   // the last line that was Docker's, not the log's
 	flush := func() error {
 		if len(waiting) == 0 {
 			return nil
 		}
-		err := emit(waiting)
-		waiting = nil
+		out := waiting
+		if skipped > 0 {
+			out = append([]Line{{waiting[0].At, fmt.Sprintf("… %d lines skipped", skipped)}}, waiting...)
+		}
+		err := emit(out)
+		waiting, skipped = nil, 0
 		return err
 	}
 	tick := time.NewTicker(gather)
@@ -115,10 +121,9 @@ func (w *Watcher) Logs(ctx context.Context, id, since string, emit func([]Line) 
 				continue // --since gives the line it was given again
 			}
 			waiting = append(waiting, Line{at, clean(text)})
-			if len(waiting) >= batch {
-				if err := flush(); err != nil {
-					return err
-				}
+			// Sent only on the tick, so a flood cannot redraw the page more than ten times a second.
+			if len(waiting) > keep {
+				waiting, skipped = waiting[1:], skipped+1
 			}
 		case <-tick.C:
 			if len(waiting) > 0 {
