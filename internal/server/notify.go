@@ -14,6 +14,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/caller"
 	"github.com/darukristian16/mac-remote-dev/internal/health"
 	"github.com/darukristian16/mac-remote-dev/internal/push"
+	"github.com/darukristian16/mac-remote-dev/internal/quick"
 	"github.com/darukristian16/mac-remote-dev/internal/services"
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 )
@@ -59,6 +60,21 @@ func (n *Notices) Session(e sessions.Event) { n.send(sessionNotice(e, n.home)) }
 
 // Service tells of a container that has become Crashed or Unhealthy.
 func (n *Notices) Service(e services.Event) { n.send(serviceNotice(e)) }
+
+// Run tells of a Quick command that has ended on its own.
+func (n *Notices) Run(r quick.Run) { n.send(runNotice(r, n.home)) }
+
+func runNotice(r quick.Run, home string) push.Message {
+	project := filepath.Base(r.Project)
+	if r.Project == home {
+		project = "~"
+	}
+	word := "Done"
+	if r.State != quick.Done {
+		word = r.Outcome
+	}
+	return push.Message{Title: r.Name + " · " + word, Body: project, Tag: "run-" + r.CommandID, URL: "/?open=run:" + r.ID}
+}
 
 // Host tells of the disk passing "nearly full" or Tailscale signing out.
 func (n *Notices) Host(e health.Event) { n.send(hostNotice(e)) }

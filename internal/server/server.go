@@ -29,6 +29,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
 	"github.com/darukristian16/mac-remote-dev/internal/push"
+	"github.com/darukristian16/mac-remote-dev/internal/quick"
 	"github.com/darukristian16/mac-remote-dev/internal/services"
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 	"github.com/darukristian16/mac-remote-dev/internal/terminal"
@@ -66,6 +67,8 @@ type Config struct {
 	Services *services.Watcher
 	// Health reads how the Host is doing. Optional.
 	Health *health.Watcher
+	// Quick are the Quick commands and their runs. Optional.
+	Quick *quick.Service
 }
 
 // Hub fans one "something changed" signal out to every open event stream.
@@ -129,6 +132,14 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /api/push/subscribe", s.pushSubscribe)
 	mux.HandleFunc("POST /api/push/unsubscribe", s.pushUnsubscribe)
 	mux.HandleFunc("POST /api/push/test", s.pushTest)
+	mux.HandleFunc("GET /api/quick", s.listQuick)
+	mux.HandleFunc("POST /api/quick", s.saveQuick)
+	mux.HandleFunc("POST /api/quick/delete", s.deleteQuick)
+	mux.HandleFunc("GET /api/runs", s.listRuns)
+	mux.HandleFunc("POST /api/runs", s.startRun)
+	mux.HandleFunc("GET /api/runs/{id}", s.getRun)
+	mux.HandleFunc("POST /api/runs/{id}/stop", s.stopRun)
+	mux.HandleFunc("GET /api/runs/{id}/output", s.runOutput)
 	mux.HandleFunc("GET /api/health", s.hostHealth)
 	mux.HandleFunc("GET /api/services", s.listServices)
 	mux.HandleFunc("GET /api/services/{id}/logs", s.serviceLogs)

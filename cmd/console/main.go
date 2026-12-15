@@ -38,6 +38,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/local"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
 	"github.com/darukristian16/mac-remote-dev/internal/push"
+	"github.com/darukristian16/mac-remote-dev/internal/quick"
 	"github.com/darukristian16/mac-remote-dev/internal/server"
 	"github.com/darukristian16/mac-remote-dev/internal/services"
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
@@ -144,6 +145,13 @@ func main() {
 	}
 	cfg.Health = health.New(ho)
 	go cfg.Health.Run(ctx)
+	qo := quick.Options{Programs: progs, Store: cfg.Projects.Store(), Dir: quickDir(cfg.Projects.Home()), State: filepath.Join(filepath.Dir(confFile), "runs.json"),
+		OnChange: func() { cfg.Hub.Notify("runs") }}
+	if notices != nil {
+		qo.OnEvent = notices.Run
+	}
+	cfg.Quick = quick.New(qo)
+	go cfg.Quick.Run(ctx)
 	cfg.Sessions = sessions.New(sessions.Options{Programs: progs, OnEvent: onEvent, OnChange: func() { cfg.Hub.Notify("sessions") },
 		ProjectOf: cfg.Projects.Of, Board: filepath.Join(filepath.Dir(confFile), "sessions.json"), Uploads: *uploads,
 		Home: cfg.Projects.Home()})
@@ -157,7 +165,7 @@ func main() {
 	} else {
 		defer os.Remove(*hookSock)
 		go func() {
-			if err := local.Serve(ctx, ln, local.Handler(cfg.Sessions)); err != nil {
+			if err := local.Serve(ctx, ln, local.Handler(local.Combine(cfg.Sessions, cfg.Quick))); err != nil {
 				log.Printf("hook socket: %v", err)
 			}
 		}()
@@ -320,6 +328,12 @@ func printDecision(d sessions.Decision) {
 		return
 	}
 	fmt.Printf(`{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":%s}}`+"\n", decision)
+}
+
+// quickDir is where the output of each Quick command run is kept, in Caches like the uploads: macOS
+// may clear it, and a run's output is only meant to be read for a while.
+func quickDir(home string) string {
+	return filepath.Join(home, "Library", "Caches", "Console", "runs")
 }
 
 // defaultUploads is where files sent from the page land, one folder per session: in Caches, so

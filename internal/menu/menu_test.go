@@ -127,7 +127,7 @@ func two() sessions.Usage {
 func TestTheMenuWhileOn(t *testing.T) {
 	h := newHost(t, true, two())
 	got := menu.Render(h.app.Read(context.Background()))
-	want := menu.View{On: true, Status: "On", Usage: "524 MB · 2 Claude sessions · 0 dev servers · 0 Previews",
+	want := menu.View{On: true, Status: "On", Usage: "524 MB · 2 Claude sessions · 0 dev servers · 0 Quick commands · 0 Previews",
 		Toggle: "Turn Console Off", CanToggle: true, CanOpen: true, AtLogin: true}
 	if got != want {
 		t.Fatalf("got  %+v\nwant %+v", got, want)
@@ -154,7 +154,7 @@ func TestTheMenuWhenTheConsoleDoesNotAnswer(t *testing.T) {
 func TestUsageCountsOneOfSomethingAsOne(t *testing.T) {
 	u := sessions.Usage{Memory: 1536 << 20, Sessions: two().Sessions[:1], DevServers: 1, Previews: 1}
 	got := menu.Render(menu.State{On: true, Answering: true, Usage: u})
-	if want := "1.5 GB · 1 Claude session · 1 dev server · 1 Preview"; got.Usage != want {
+	if want := "1.5 GB · 1 Claude session · 1 dev server · 0 Quick commands · 1 Preview"; got.Usage != want {
 		t.Fatalf("%q", got.Usage)
 	}
 }
@@ -329,5 +329,23 @@ func TestASessionThatEndedWhileAskingIsNotAskedAboutAgain(t *testing.T) {
 	h.app.Toggle(context.Background())
 	if len(h.dialogs()) != 1 || len(h.console.shutdown) != 1 {
 		t.Fatalf("dialogs %q, shutdowns %d", h.dialogs(), len(h.console.shutdown))
+	}
+}
+
+// A Quick command that is running is stopped by turning off: the question says so, even with no
+// Claude session to name.
+func TestTurningOffNamesRunningQuickCommands(t *testing.T) {
+	u := sessions.Usage{Memory: 100 << 20, URL: "https://console.tail1234.ts.net", Quick: 2}
+	h := newHost(t, true, u)
+	if got := menu.Render(h.app.Read(context.Background())).Usage; got != "100 MB · 0 Claude sessions · 0 dev servers · 2 Quick commands · 0 Previews" {
+		t.Errorf("usage %q", got)
+	}
+	h.app.Toggle(context.Background())
+	d := h.dialogs()
+	if len(d) != 1 || !strings.Contains(d[0], "Stops 2 running Quick commands.") {
+		t.Fatalf("dialogs %q", d)
+	}
+	if len(h.console.shutdown) != 1 {
+		t.Errorf("shutdowns %d", len(h.console.shutdown))
 	}
 }

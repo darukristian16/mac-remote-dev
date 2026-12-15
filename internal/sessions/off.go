@@ -103,7 +103,9 @@ type Usage struct {
 	Sessions []Session `json:"sessions"`
 	// DevServers and Previews are counted once the Console can start them.
 	DevServers int `json:"devServers"`
-	Previews   int `json:"previews"`
+	// Quick is how many Quick commands are running.
+	Quick    int `json:"quick"`
+	Previews int `json:"previews"`
 	// URL is the Console's address on the tailnet; empty until it has joined it.
 	URL string `json:"url,omitempty"`
 }

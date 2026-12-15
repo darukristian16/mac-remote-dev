@@ -51,7 +51,7 @@ func TestGetReturnsACopy(t *testing.T) {
 
 func TestNewerVersionIsRefused(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.json")
-	os.WriteFile(p, []byte(`{"version": 4}`), 0o600)
+	os.WriteFile(p, []byte(`{"version": 5}`), 0o600)
 	if _, err := Open(p).Get(); err == nil || !strings.Contains(err.Error(), "newer than this Console") {
 		t.Fatalf("got %v", err)
 	}
@@ -96,5 +96,38 @@ func TestPinnedAreKeptAndAnOlderConsoleRefusesThem(t *testing.T) {
 	raw, _ := os.ReadFile(p)
 	if !strings.Contains(string(raw), `"pinned"`) {
 		t.Fatalf("file has no pinned list:\n%s", raw)
+	}
+}
+
+func TestQuickCommandsSurviveAReopenAndAGetIsACopy(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	s := Open(p)
+	if _, err := s.Update(func(f *File) error {
+		f.Quick["/p"] = []Quick{{ID: "aaaa1111", Name: "Test", Command: "make test"}, {ID: "bbbb2222", Name: "Deploy", Command: "./deploy", Confirm: true}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := s.Get()
+	f.Quick["/p"][0].Name = "changed" // must not reach the store
+	f.Quick["/q"] = []Quick{{ID: "cccc3333"}}
+	g, err := Open(p).Get()
+	if err != nil || len(g.Quick["/p"]) != 2 || g.Quick["/p"][0].Name != "Test" || !g.Quick["/p"][1].Confirm || len(g.Quick["/q"]) != 0 {
+		t.Fatalf("reopened: %+v, %v", g, err)
+	}
+}
+
+func TestAnOlderConfigWithoutQuickCommandsOpens(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(p, []byte(`{"version":3,"projects":{"added":["/a"],"hidden":[],"pinned":[]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := Open(p)
+	f, err := s.Get()
+	if err != nil || len(f.Projects.Added) != 1 {
+		t.Fatalf("%+v, %v", f, err)
+	}
+	if _, err := s.Update(func(f *File) error { f.Quick["/a"] = []Quick{{ID: "x", Name: "n", Command: "c"}}; return nil }); err != nil {
+		t.Fatal(err)
 	}
 }
