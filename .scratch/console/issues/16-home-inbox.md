@@ -4,11 +4,13 @@
 
 **Blocked by:** 05, 07, 14, 15, 21
 
-**Status:** ready-for-agent
+**Status:** built, waiting for the Phone check (branch console/16-home-inbox)
 
-- [ ] Each event creates a Home item with its action (session Needs you or Failed: Open; Service: Restart and Logs; Quick command: See output; disk: Open Host health; Tailscale: Details); a Needs-you session item clears itself when the session moves on
-- [ ] Dismiss and Clear all; unread count on the Home tab
-- [ ] The remaining sections and the All quiet state
-- [ ] API-seam tests drive each event through fakes and assert the Home stream
+- [x] Each event creates a Home item with its action (session Needs you or Failed: Open; Service: Restart and Logs; Quick command: See output; disk: Open Host health; Tailscale: Details); a Needs-you session item clears itself when the session moves on
+- [x] Dismiss and Clear all; unread count on the Home tab
+- [x] The remaining sections and the All quiet state
+- [x] API-seam tests drive each event through fakes and assert the Home stream
 
 Spec: `.scratch/console/SPEC.md`.
+
+**Notes (2026-12-16):** design in `docs/superpowers/specs/2026-12-16-home-inbox-design.md`. Quick command cards carry the last line the command printed, not a parsed test summary.

@@ -2,8 +2,10 @@ package inbox
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/darukristian16/mac-remote-dev/internal/health"
 	"github.com/darukristian16/mac-remote-dev/internal/quick"
@@ -79,8 +81,8 @@ func TestAConditionHasOneItemWhileItHoldsAndItIsOverWhenItClears(t *testing.T) {
 		t.Fatalf("a dismissed item came back while the condition holds: %+v", got)
 	}
 	in.SyncServices(snap(services.Running, 0))
-	in.SyncServices(snap(services.Crashed, 2)) // down again: a new item
-	if got = in.Items(); len(got) != 2 || got[0].Read || got[0].Body != "shop · exited with code 2" {
+	in.SyncServices(snap(services.Crashed, 2)) // down again at once: the same card, unread again
+	if got = in.Items(); len(got) != 1 || got[0].Read || got[0].Body != "shop · exited with code 2" {
 		t.Fatalf("down again: %+v", got)
 	}
 	in.SyncServices(services.Snapshot{Error: "Docker is not answering"})
@@ -112,4 +114,62 @@ func TestHealthItemsFollowTheDiskAndTailscale(t *testing.T) {
 		t.Errorf("after both cleared: %+v", got)
 	}
 	in.SyncHealth(health.Snapshot{}) // not read yet: nothing
+}
+
+func TestADismissedItemOfAConditionThatHoldsIsNeverDropped(t *testing.T) {
+	in := Open(filepath.Join(t.TempDir(), "inbox.json"), nil)
+	in.SyncHealth(health.Snapshot{Ready: true, Disk: &health.Disk{UsedPct: 91}})
+	in.Dismiss(in.Items()[0].ID)
+	for i := 0; i < Keep+10; i++ {
+		in.RunFinished(run(i), "")
+	}
+	in.SyncHealth(health.Snapshot{Ready: true, Disk: &health.Disk{UsedPct: 92}})
+	n := 0
+	for _, x := range in.Items() {
+		if x.Kind == Disk {
+			n++
+			if !x.Read {
+				t.Errorf("the dismissed disk item is unread again: %+v", x)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d disk items", n)
+	}
+}
+
+func TestAContainerThatKeepsCrashingIsOneCardThatComesAndGoes(t *testing.T) {
+	in := Open(filepath.Join(t.TempDir(), "inbox.json"), nil)
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	in.now = func() time.Time { return at }
+	in.SyncServices(snap(services.Crashed, 1))
+	for i := 0; i < 5; i++ {
+		at = at.Add(time.Minute)
+		in.SyncServices(snap(services.Running, 0))
+		at = at.Add(time.Minute)
+		in.SyncServices(snap(services.Crashed, 1+i))
+	}
+	got := in.Items()
+	if len(got) != 1 || got[0].Read || got[0].Body != "shop · exited with code 5" {
+		t.Fatalf("a crash loop: %+v", got)
+	}
+	// Long after it cleared, it is a new card.
+	in.SyncServices(snap(services.Running, 0))
+	at = at.Add(time.Hour)
+	in.SyncServices(snap(services.Crashed, 1))
+	if got = in.Items(); len(got) != 2 || got[0].Read || !got[1].Read {
+		t.Errorf("an hour later: %+v", got)
+	}
+}
+
+func TestACorruptFileIsMovedAsideNotOverwritten(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "inbox.json")
+	if err := os.WriteFile(p, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in := Open(p, nil)
+	in.RunFinished(run(1), "")
+	if b, err := os.ReadFile(p + ".bad"); err != nil || string(b) != "{not json" {
+		t.Errorf("the corrupt file: %q, %v", b, err)
+	}
 }

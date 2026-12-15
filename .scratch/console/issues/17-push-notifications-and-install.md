@@ -18,3 +18,5 @@ Spec: `.scratch/console/SPEC.md`.
 **Notes (2026-12-15):** disk nearly full and Tailscale signed out are built (issue 15, PR #28) with API-seam tests; not yet checked as notifications on the Phone. Quick command finished waits for 14; the box stays open.
 
 **Notes (2026-12-15, issue 14):** Quick command finished is pushed (tag per command, opens the run); API-seam tested, not yet checked on the Phone.
+
+**Notes (2026-12-16, issue 16):** the same events are Home items (inbox on the Host); the 'same events become Home items' part of the SPEC is done.

@@ -13,22 +13,28 @@ import { openScreens, push } from './nav';
 import { projectList, ProjectRow, useProjects } from './projects';
 import { RunState, since, useRuns, type Run } from './quick';
 import { act, ActionButton, busy, DOING, failures, useServices } from './services';
-import { opens, projectOf, running, sessionList, sessionName, useMinuteTick, useSessions, type Session } from './sessions';
+import { opens, projectOf, reasonOf, running, sessionList, sessionName, useMinuteTick, useSessions, type Session } from './sessions';
 import { Store, useStore } from './store';
 import { FieldError } from './ui/Field';
+import { showToast } from './ui/Toast';
 import { Icon } from './ui/Icon';
 import { Section } from './ui/Page';
 import { useHostReachable } from './ui/UnreachableBanner';
 
 export interface InboxItem {
-  id: string; kind: 'service' | 'run' | 'disk' | 'tailscale'; ref?: string; title: string; body?: string; at: string; read: boolean;
+  id: string; kind: 'service' | 'run' | 'disk' | 'tailscale'; ref?: string; title: string; body?: string; at: string; read: boolean; settled?: string;
 }
 
 /** What the Host keeps for Home; kept while the Host is unreachable. */
 export const inbox = new Store<InboxItem[] | null>(null);
 
+/** The newest answer wins: a read that was asked before a change must not undo the change's answer. */
+let latest = 0;
+function keep(my: number, items: InboxItem[]) { if (my === latest) inbox.set(items); }
+
 async function loadInbox() {
-  try { inbox.set((await get<{ items: InboxItem[] }>('/api/inbox')).items); } catch { /* the banner says it */ }
+  const my = ++latest;
+  try { keep(my, (await get<{ items: InboxItem[] }>('/api/inbox')).items); } catch { /* the banner says it */ }
 }
 
 /** The items, read when Home opens, when the Host comes back, and when the Host says they changed. */
@@ -72,13 +78,19 @@ function Card({ tone, icon, title, body, when, onDismiss, children }: {
 
 const age = (iso: string) => since(iso);
 
-async function dismiss(id: string) {
-  try { inbox.set((await post<{ items: InboxItem[] }>('/api/inbox/dismiss', { id })).items); } catch { /* shown again by the next read */ }
+async function change(path: string, body: unknown) {
+  const my = ++latest;
+  try {
+    keep(my, (await post<{ items: InboxItem[] }>(path, body)).items);
+  } catch (e) {
+    // The card stays: say why, and read what the Host has.
+    showToast({ message: reasonOf(e) });
+    void loadInbox();
+  }
 }
 
-async function clearAll() {
-  try { inbox.set((await post<{ items: InboxItem[] }>('/api/inbox/clear', {})).items); } catch { /* shown again by the next read */ }
-}
+const dismiss = (id: string) => change('/api/inbox/dismiss', { id });
+const clearAll = () => change('/api/inbox/clear', {});
 
 /** Where an item leads: the screen it is about, or the tab of it when that cannot open. */
 function open(x: InboxItem) {
@@ -104,7 +116,8 @@ function ServiceCard({ x }: { x: InboxItem }) {
   const online = useHostReachable();
   const list = useServices();
   const all = useStore(busy);
-  const why = x.ref ? useStore(failures)[x.ref] : undefined;
+  const failed = useStore(failures);
+  const why = x.ref ? failed[x.ref] : undefined;
   const svc = list?.groups.flatMap((g) => g.services).find((s) => s.id === x.ref);
   const doing = x.ref ? all[x.ref] : undefined;
   return (
@@ -143,7 +156,7 @@ export function HomeBody() {
 
   const asking = asks(sessions).sort((a, b) => (a.status === b.status ? Date.parse(b.changed) - Date.parse(a.changed) : a.status === 'needs_you' ? -1 : 1));
   const unread = (items ?? []).filter((x) => !x.read).sort((a, b) => RANK[a.kind] - RANK[b.kind] || Date.parse(b.at) - Date.parse(a.at));
-  const earlier = (items ?? []).filter((x) => x.read).slice(0, 4);
+  const earlier = (items ?? []).filter((x) => x.read).sort((a, b) => Date.parse(b.settled ?? b.at) - Date.parse(a.settled ?? a.at)).slice(0, 4);
   const cards = asking.length + unread.length;
   const live = (sessions ?? []).filter(running);
   const pinned = projects?.projects.filter((p) => p.pinned) ?? [];

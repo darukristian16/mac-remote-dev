@@ -49,7 +49,13 @@ type Item struct {
 	Read bool `json:"read"`
 	// Active is set while the condition an item tells of holds.
 	Active bool `json:"active,omitempty"`
+	// Settled is when it was dismissed or its condition cleared: Earlier lists the latest first.
+	Settled time.Time `json:"settled,omitzero"`
 }
+
+// Reopen is how long after its condition cleared an item is opened again, not made anew, when the
+// condition returns: a container that keeps crashing is one card that comes and goes.
+const Reopen = 10 * time.Minute
 
 // Inbox is the list, written to its file at every change.
 type Inbox struct {
@@ -68,7 +74,8 @@ func Open(path string, onChange func()) *Inbox {
 	if b, err := os.ReadFile(path); err == nil {
 		var f struct{ Items []Item }
 		if err := json.Unmarshal(b, &f); err != nil {
-			log.Printf("inbox: %s: %v; starting without it", path, err)
+			log.Printf("inbox: %s: %v; moved aside, starting without it", path, err)
+			_ = os.Rename(path, path+".bad")
 		} else {
 			in.items = f.Items
 		}
@@ -103,18 +110,29 @@ func (in *Inbox) changed() {
 	}
 }
 
-// trim drops the oldest items past Keep: read ones first.
+// trim drops the oldest items past Keep: read ones first, then unread ones; never one of a condition
+// that still holds.
 func (in *Inbox) trim() {
 	for len(in.items) > Keep {
-		drop := -1
+		drop, unread := -1, -1
 		for i := len(in.items) - 1; i >= 0; i-- {
-			if in.items[i].Read {
+			switch x := in.items[i]; {
+			case x.Active:
+				// Never: it would come back as a new card at the next look at the condition.
+			case x.Read:
 				drop = i
+			case unread < 0:
+				unread = i
+			}
+			if drop >= 0 {
 				break
 			}
 		}
 		if drop < 0 {
-			drop = len(in.items) - 1
+			drop = unread
+		}
+		if drop < 0 {
+			return // every one is of a condition that holds
 		}
 		in.items = slices.Delete(in.items, drop, drop+1)
 	}
@@ -157,7 +175,19 @@ func (in *Inbox) raise(it Item) bool {
 	if it.Active && slices.ContainsFunc(in.items, func(x Item) bool { return x.Active && x.Kind == it.Kind && x.Ref == it.Ref }) {
 		return false
 	}
-	it.ID, it.At = in.newID(), in.now().UTC().Truncate(time.Second)
+	now := in.now().UTC().Truncate(time.Second)
+	if it.Active {
+		// Back soon after it cleared: the same card again, at the top, unread.
+		if i := slices.IndexFunc(in.items, func(x Item) bool {
+			return !x.Active && x.Kind == it.Kind && x.Ref == it.Ref && !x.Settled.IsZero() && now.Sub(x.Settled) < Reopen
+		}); i >= 0 {
+			x := in.items[i]
+			x.Title, x.Body, x.At, x.Active, x.Read, x.Settled = it.Title, it.Body, now, true, false, time.Time{}
+			in.items = append([]Item{x}, slices.Delete(in.items, i, i+1)...)
+			return true
+		}
+	}
+	it.ID, it.At = in.newID(), now
 	in.items = append([]Item{it}, in.items...)
 	return true
 }
@@ -167,7 +197,7 @@ func (in *Inbox) end(kind string, still map[string]bool) bool {
 	changed := false
 	for i, x := range in.items {
 		if x.Kind == kind && x.Active && !still[x.Ref] {
-			in.items[i].Active, in.items[i].Read, changed = false, true, true
+			in.items[i].Active, in.items[i].Read, in.items[i].Settled, changed = false, true, in.now().UTC().Truncate(time.Second), true
 		}
 	}
 	return changed
@@ -277,7 +307,7 @@ func (in *Inbox) Dismiss(id string) bool {
 		in.mu.Unlock()
 		return true
 	}
-	in.items[i].Read = true
+	in.items[i].Read, in.items[i].Settled = true, in.now().UTC().Truncate(time.Second)
 	in.changed()
 	return true
 }
@@ -288,7 +318,7 @@ func (in *Inbox) Clear() {
 	changed := false
 	for i := range in.items {
 		if !in.items[i].Read {
-			in.items[i].Read, changed = true, true
+			in.items[i].Read, in.items[i].Settled, changed = true, in.now().UTC().Truncate(time.Second), true
 		}
 	}
 	if !changed {
