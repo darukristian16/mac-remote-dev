@@ -94,11 +94,13 @@ async function sendTest() {
 }
 
 /**
- * Opens what a notification is about: a session's Terminal screen or a container's screen; or the
- * tab, if that one cannot open.
+ * Opens what a notification is about: a session's Terminal screen, a container's screen or Host
+ * health; or the tab, if that one cannot open.
  */
 async function openFrom(url: string) {
-  const [, what, id] = new URL(url, location.origin).searchParams.get('open')?.match(/^(session|service):(.+)$/) ?? [];
+  const open = new URL(url, location.origin).searchParams.get('open');
+  if (open === 'host') { openScreens('home', [{ s: 'host' }]); return; }
+  const [, what, id] = open?.match(/^(session|service):(.+)$/) ?? [];
   if (!id) return;
   if (what === 'service') {
     let list: ServiceList = { groups: [] };

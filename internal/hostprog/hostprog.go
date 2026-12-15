@@ -25,10 +25,13 @@ const (
 	Ps        = "ps"
 	Osascript = "osascript"
 	Open      = "open"
+	Df        = "df"
+	Top       = "top"
+	Sysctl    = "sysctl"
 )
 
 // All lists every program name, in a stable order.
-var All = []string{Docker, Tmux, Claude, Launchctl, Tailscale, Git, Ps, Osascript, Open}
+var All = []string{Docker, Tmux, Claude, Launchctl, Tailscale, Git, Ps, Osascript, Open, Df, Top, Sysctl}
 
 // Programs maps a program name to the absolute path that is run for it.
 type Programs map[string]string
@@ -53,6 +56,9 @@ func Defaults() Programs {
 		Ps:        {"/bin/ps"},
 		Osascript: {"/usr/bin/osascript"},
 		Open:      {"/usr/bin/open"},
+		Df:        {"/bin/df"},
+		Top:       {"/usr/bin/top"},
+		Sysctl:    {"/usr/sbin/sysctl"},
 	}
 	dirs := []string{"/opt/homebrew/bin", "/usr/local/bin", filepath.Join(os.Getenv("HOME"), ".local/bin")}
 	p := Programs{}

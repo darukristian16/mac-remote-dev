@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/darukristian16/mac-remote-dev/internal/caller"
+	"github.com/darukristian16/mac-remote-dev/internal/health"
 	"github.com/darukristian16/mac-remote-dev/internal/push"
 	"github.com/darukristian16/mac-remote-dev/internal/services"
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
@@ -57,6 +59,25 @@ func (n *Notices) Session(e sessions.Event) { n.send(sessionNotice(e, n.home)) }
 
 // Service tells of a container that has become Crashed or Unhealthy.
 func (n *Notices) Service(e services.Event) { n.send(serviceNotice(e)) }
+
+// Host tells of the disk passing "nearly full" or Tailscale signing out.
+func (n *Notices) Host(e health.Event) { n.send(hostNotice(e)) }
+
+func hostNotice(e health.Event) push.Message {
+	if e.Kind == "disk" {
+		return push.Message{Title: "Disk nearly full", Body: fmt.Sprintf("%d%% used, %s free", e.UsedPct, freeWords(e.Free)), Tag: "host-disk", URL: "/?open=host"}
+	}
+	return push.Message{Title: "Tailscale signed out", Body: "Sign the Host back in to keep your way in.", Tag: "host-tailscale", URL: "/?open=host"}
+}
+
+func freeWords(b int64) string {
+	if gb := float64(b) / (1 << 30); gb >= 10 {
+		return fmt.Sprintf("%.0f GB", gb)
+	} else if gb >= 1 {
+		return fmt.Sprintf("%.1f GB", gb)
+	}
+	return fmt.Sprintf("%d MB", (b+1<<19)>>20)
+}
 
 func serviceNotice(e services.Event) push.Message {
 	word, body := "Unhealthy", e.Group

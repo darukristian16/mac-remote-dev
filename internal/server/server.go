@@ -25,6 +25,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/darukristian16/mac-remote-dev/internal/caller"
+	"github.com/darukristian16/mac-remote-dev/internal/health"
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
 	"github.com/darukristian16/mac-remote-dev/internal/push"
@@ -63,6 +64,8 @@ type Config struct {
 	Push *push.Service
 	// Services are the Docker containers. Optional.
 	Services *services.Watcher
+	// Health reads how the Host is doing. Optional.
+	Health *health.Watcher
 }
 
 // Hub fans one "something changed" signal out to every open event stream.
@@ -126,6 +129,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /api/push/subscribe", s.pushSubscribe)
 	mux.HandleFunc("POST /api/push/unsubscribe", s.pushUnsubscribe)
 	mux.HandleFunc("POST /api/push/test", s.pushTest)
+	mux.HandleFunc("GET /api/health", s.hostHealth)
 	mux.HandleFunc("GET /api/services", s.listServices)
 	mux.HandleFunc("GET /api/services/{id}/logs", s.serviceLogs)
 	mux.HandleFunc("POST /api/services/group", s.restartGroup)
@@ -700,4 +704,13 @@ func hasToken(h http.Header, name, token string) bool {
 		}
 	}
 	return false
+}
+
+// hostHealth answers with the Host as last read; before the first reading it says it is not ready.
+func (s *srv) hostHealth(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Health == nil {
+		writeErr(w, http.StatusInternalServerError, "Host health is not set up in this Console.")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.cfg.Health.Snapshot())
 }
