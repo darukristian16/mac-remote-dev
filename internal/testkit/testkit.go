@@ -26,6 +26,7 @@ import (
 
 	"github.com/darukristian16/mac-remote-dev/internal/caller"
 	"github.com/darukristian16/mac-remote-dev/internal/config"
+	"github.com/darukristian16/mac-remote-dev/internal/health"
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 	"github.com/darukristian16/mac-remote-dev/internal/local"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
@@ -85,6 +86,8 @@ type Options struct {
 	Poll time.Duration
 	// Services watches the fake docker's containers.
 	Services bool
+	// Health watches the fake df, top, sysctl and tailscale.
+	Health bool
 	// Push turns notifications on, sent to this stand-in push service.
 	Push *pushfake.Service
 }
@@ -173,6 +176,17 @@ func Start(t testing.TB, o Options) *Console {
 		go func() { sw.Run(ctx); close(swDone) }()
 		t.Cleanup(func() { cancel(); <-swDone })
 	}
+	var hw *health.Watcher
+	if o.Health {
+		ho := health.Options{Programs: progs, Home: o.Home, Poll: 50 * time.Millisecond, OnChange: func() { hub.Notify("health") }}
+		if notices != nil {
+			ho.OnEvent = notices.Host
+		}
+		hw = health.New(ho)
+		hwDone := make(chan struct{})
+		go func() { hw.Run(ctx); close(hwDone) }()
+		t.Cleanup(func() { cancel(); <-hwDone })
+	}
 	ss := sessions.New(sessions.Options{OnEvent: onEvent, Programs: progs, Shell: o.Shell, Poll: o.Poll,
 		Board: filepath.Join(filepath.Dir(o.Config), "sessions.json"), Boot: o.Boot,
 		StartCheck: o.StartCheck, EndWait: time.Second, OnChange: func() { hub.Notify("sessions") },
@@ -196,7 +210,7 @@ func Start(t testing.TB, o Options) *Console {
 	go func() { _ = local.Serve(sockCtx, ln, local.Handler(ss)); close(sockDone) }()
 	h := server.New(server.Config{
 		Resolver: Resolver, Allow: []string{Laptop, Phone}, Programs: progs,
-		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat, Projects: ps, Sessions: ss, Hub: hub, Push: pusher, Services: sw,
+		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat, Projects: ps, Sessions: ss, Hub: hub, Push: pusher, Services: sw, Health: hw,
 		Transcripts: transcripts.New(filepath.Join(o.Home, ".claude", "projects")),
 	})
 	s := httptest.NewServer(h)

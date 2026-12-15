@@ -32,6 +32,7 @@ import (
 
 	"github.com/darukristian16/mac-remote-dev/internal/caller"
 	"github.com/darukristian16/mac-remote-dev/internal/config"
+	"github.com/darukristian16/mac-remote-dev/internal/health"
 	"github.com/darukristian16/mac-remote-dev/internal/hooksetup"
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 	"github.com/darukristian16/mac-remote-dev/internal/local"
@@ -65,7 +66,7 @@ func main() {
 		stateDir  = flag.String("state-dir", "", "persistent folder for the tsnet node's state (required unless --dev-listen); never a temp folder")
 		hostname  = flag.String("hostname", "console", "the Console's device name on the tailnet")
 		allow     = flag.String("allow", "", "comma-separated tailnet machine names that may use the Console (the Laptop and the Phone)")
-		binDir    = flag.String("bin-dir", "", "run external programs (docker, tmux, claude, launchctl, tailscale, git, ps, osascript, open) from this folder instead of the Host's")
+		binDir    = flag.String("bin-dir", "", "run external programs (docker, tmux, claude, launchctl, tailscale, git, ps, osascript, open, df, top, sysctl) from this folder instead of the Host's")
 		devListen = flag.String("dev-listen", "", "skip tsnet and listen on this loopback address (development and tests only)")
 		devDevice = flag.String("dev-device", "", "with --dev-listen: the device every request comes from")
 		heartbeat = flag.Duration("heartbeat", 15*time.Second, "interval of the live stream's ping")
@@ -137,6 +138,12 @@ func main() {
 	}
 	cfg.Services = services.New(so)
 	go cfg.Services.Run(ctx)
+	ho := health.Options{Programs: progs, Home: cfg.Projects.Home(), OnChange: func() { cfg.Hub.Notify("health") }}
+	if notices != nil {
+		ho.OnEvent = notices.Host
+	}
+	cfg.Health = health.New(ho)
+	go cfg.Health.Run(ctx)
 	cfg.Sessions = sessions.New(sessions.Options{Programs: progs, OnEvent: onEvent, OnChange: func() { cfg.Hub.Notify("sessions") },
 		ProjectOf: cfg.Projects.Of, Board: filepath.Join(filepath.Dir(confFile), "sessions.json"), Uploads: *uploads,
 		Home: cfg.Projects.Home()})

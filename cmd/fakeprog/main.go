@@ -1,4 +1,4 @@
-// Command fakeprog stands in for an external program (docker, tmux, claude, launchctl, tailscale, git, ps, osascript, open)
+// Command fakeprog stands in for an external program (docker, tmux, claude, launchctl, tailscale, git, ps, osascript, open, df, top, sysctl)
 // in tests. It is one binary reached through symlinks named after the program it plays.
 //
 // Each call appends one JSON line {"args":[...],"dir":"..."} to <dir>/<name>.calls.jsonl, then plays

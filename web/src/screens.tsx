@@ -16,6 +16,7 @@ import { ServiceScreen, Services } from './services';
 import { ScrollbackScreen, SessionScreen, SessionsBoard } from './sessions';
 import { getText, hostInfo, link } from './api';
 import { openSheet, push, type Screen } from './nav';
+import { HealthSections, useHealth } from './health';
 import { notify, NOTIFY_WORD } from './notify';
 import { useStore } from './store';
 import { setTheme, theme, type ThemeChoice } from './theme';
@@ -23,11 +24,13 @@ import { setTheme, theme, type ThemeChoice } from './theme';
 // ---- Home ---------------------------------------------------------------------------------------
 function HostPill() {
   const l = useStore(link);
+  const warn = useHealth()?.warnings[0];
+  const word = l === 'unreachable' ? 'Unreachable' : l === 'connecting' ? 'Connecting' : warn ? warn.word : 'OK';
   return (
-    <button type="button" class="pill" onClick={() => push({ s: 'host' })}
-      aria-label={`Host: ${l === 'unreachable' ? 'Unreachable' : l === 'connecting' ? 'Connecting' : 'OK'}`}>
+    <button type="button" class="pill" onClick={() => push({ s: 'host' })} aria-label={`Host: ${word}`}>
       {l === 'unreachable' ? <StatusLabel status="failed" word="Unreachable" />
         : l === 'connecting' ? <><span class="spin spin-sm" aria-hidden="true" />Connecting</>
+        : warn ? <StatusLabel status="attention" word={warn.word} />
         : <><PilotLight />Host OK</>}
     </button>
   );
@@ -57,8 +60,9 @@ function Host() {
   const t = useStore(theme);
   const n = useStore(notify);
   return (
-    <Page bar={<AppBar pushed title="Host" sub={info?.name} />}>
-      <Section>
+    <Page bar={<AppBar pushed title="Host health" sub={info?.name} />}>
+      <HealthSections />
+      <Section title="Console">
         <div class="card">
           <div class="kv"><span>Host</span><span class="mono">{info?.name}</span></div>
           <div class="kv"><span>Console</span><span class="mono">{info?.version}</span></div>

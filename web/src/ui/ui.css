@@ -127,6 +127,10 @@ button.row-main:active { background: var(--surface-2); }
 .kv > :first-child { color: var(--text-2); }
 .kv > :last-child { font-weight: 600; min-width: 0; text-align: right; overflow-wrap: anywhere; }
 .kv > .mono { font: var(--t-code); }
+.meter { display: flex; flex-direction: column; gap: var(--s-2); }
+.meter-bar { height: 8px; border-radius: var(--r-pill); background: var(--surface-2); overflow: hidden; }
+.meter-bar > span { display: block; height: 100%; border-radius: var(--r-pill); background: var(--accent); }
+.meter-warn > span { background: var(--warn); }
 .divide { border-top: 1px solid var(--line); padding-top: var(--s-3); }
 .card > p { margin: 0; }
 
