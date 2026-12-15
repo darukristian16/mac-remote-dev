@@ -4,7 +4,7 @@
 
 **Blocked by:** 02, 03, 06
 
-**Status:** built, waiting for the Phone check (branch console/14-quick-commands)
+**Status:** done (PR #29); Phone check passed 2026-12-16 (owner: "works")
 
 - [x] Run with live output; exit code decides the outcome wording
 - [x] Confirm-before-running opens a confirmation; cancelling runs nothing
