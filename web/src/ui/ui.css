@@ -349,3 +349,12 @@ body:has(.actionbar) .toasts { bottom: calc(var(--tabbar) + var(--row) + env(saf
 @keyframes toast-in { from { transform: translateY(12px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
 @media (min-width: 900px) { .toasts { left: var(--rail); } .toasts, body:has(.actionbar) .toasts { bottom: calc(var(--s-8) + var(--row)); } }
+
+/* ---- a container's log ------------------------------------------------------------------------ */
+.logs { position: relative; }
+.logs-box {
+  height: 46vh; overflow: auto; overscroll-behavior: contain; padding: var(--s-3); border-radius: var(--r-md);
+  background: var(--surface); font: var(--t-code); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.logs-at { color: var(--text-3); }
+.logs-live { position: absolute; right: var(--s-3); bottom: var(--s-3); box-shadow: var(--shadow); }

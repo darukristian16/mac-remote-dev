@@ -127,3 +127,98 @@ test('a notification about a container opens its screen', async ({ page }) => {
   await page.goto(`${c.url}/?open=service:${id('f')}`);
   await expect(title(page)).toHaveText('Services');
 });
+
+const logLine = (n: number, text = `line ${n}`) => `2026-01-02T03:${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}.000000000Z ${text}\n`;
+
+/** A container screen whose log has count lines and stays open. */
+async function openLog(page: Page, count: number) {
+  writeFileSync(join(c.fakes, 'logs.stream'), Array.from({ length: count }, (_, i) => logLine(i)).join(''));
+  docker(shop(), [{ args: ['logs'], follow: 'logs.stream' }]);
+  await openServices(page);
+  await row(page, 'api').getByRole('button').first().click();
+  return page.getByRole('log', { name: 'Logs' });
+}
+const append = (text: string) => appendFileSync(join(c.fakes, 'logs.stream'), text);
+const fromEnd = (log: ReturnType<Page['getByRole']>) => log.evaluate((e) => Math.round(e.scrollHeight - e.scrollTop - e.clientHeight));
+
+test('the log follows its newest line, stays put once scrolled up, and Live goes back', async ({ page }) => {
+  const log = await openLog(page, 200);
+  await expect(log).toContainText('line 199');
+  await expect.poll(() => fromEnd(log)).toBeLessThan(8);
+  await expect(page.getByRole('button', { name: 'Live' })).toHaveCount(0);
+  append(logLine(200, 'newest one'));
+  await expect(log).toContainText('newest one');
+  await expect.poll(() => fromEnd(log)).toBeLessThan(8);
+
+  await log.evaluate((e) => { e.scrollTop = 0; });
+  await expect(page.getByRole('button', { name: 'Live' })).toBeVisible();
+  append(logLine(201, 'while away'));
+  await expect(log).toContainText('while away');
+  expect(await log.evaluate((e) => e.scrollTop)).toBe(0);
+
+  await page.getByRole('button', { name: 'Live' }).click();
+  await expect.poll(() => fromEnd(log)).toBeLessThan(8);
+  await expect(page.getByRole('button', { name: 'Live' })).toHaveCount(0);
+});
+
+test('a log is shown as text, and says when the container is not running', async ({ page }) => {
+  writeFileSync(join(c.fakes, 'logs.stream'), '');
+  docker(shop(), [{ args: ['logs'], stdout: logLine(1, '<img src=x onerror=alert(1)> \u001b[31mred\u001b[0m') }]);
+  await openServices(page);
+  await row(page, 'migrate').getByRole('button').first().click();
+  const log = page.getByRole('log', { name: 'Logs' });
+  await expect(log).toContainText('<img src=x onerror=alert(1)> red');
+  await expect(log.locator('img')).toHaveCount(0);
+  await expect(page.locator('main')).toContainText('Not running');
+});
+
+test('a failed restart on the list leads to the logs', async ({ page }) => {
+  docker(shop(), [{ args: ['restart'], stderr: 'Error response from daemon: port is already allocated\n', exit: 1 }]);
+  await openServices(page);
+  await page.getByRole('button', { name: 'Restart worker' }).click();
+  await page.getByRole('button', { name: 'Logs of worker' }).click();
+  await expect(title(page)).toHaveText('worker');
+  await expect(page.getByRole('log', { name: 'Logs' })).toBeVisible();
+});
+
+test('a log that could not be read is tried again', async ({ page }) => {
+  // The first read fails and sets the flag that lets the next one succeed.
+  docker(shop(), [{ args: ['logs'], requires: 'failed-once', stdout: logLine(1, 'here now') },
+    { args: ['logs'], stderr: 'Error response from daemon: try later\n', exit: 1, creates: 'failed-once' }]);
+  await openServices(page);
+  await row(page, 'api').getByRole('button').first().click();
+  await expect(page.getByRole('alert')).toContainText('try later');
+  await expect(page.getByRole('log', { name: 'Logs' })).toContainText('here now', { timeout: 10_000 });
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('lines do not slide under someone reading further up a full log', async ({ page }) => {
+  // In two parts: one burst holds a line fewer than the page keeps.
+  const log = await openLog(page, 1000);
+  await expect(log).toContainText('line 999');
+  append(Array.from({ length: 500 }, (_, i) => logLine(1000 + i)).join(''));
+  await expect(log).toContainText('line 1499');
+  await log.evaluate((e) => { e.scrollTop = 0; });
+  await expect(page.getByRole('button', { name: 'Live' })).toBeVisible();
+  append(Array.from({ length: 100 }, (_, i) => logLine(1500 + i)).join(''));
+  await expect(log).toContainText('line 1599');
+  await expect(log.locator(':scope > div').first()).toContainText(/line 0$/);
+  // Back at the newest line, the oldest go again.
+  await page.getByRole('button', { name: 'Live' }).click();
+  append(logLine(1600));
+  await expect(log).toContainText('line 1600');
+  await expect(log.locator(':scope > div')).toHaveCount(1500);
+});
+
+test('a retried log that has nothing to say yet is left open, without the old reason', async ({ page }) => {
+  writeFileSync(join(c.fakes, 'logs.stream'), '');
+  docker(shop(), [{ args: ['logs'], requires: 'failed-once', follow: 'logs.stream' },
+    { args: ['logs'], stderr: 'Error response from daemon: try later\n', exit: 1, creates: 'failed-once' }]);
+  await openServices(page);
+  await row(page, 'api').getByRole('button').first().click();
+  await expect(page.getByRole('alert')).toContainText('try later');
+  await expect(page.getByRole('alert')).toHaveCount(0, { timeout: 10_000 });
+  const reads = () => readFileSync(join(c.fakes, 'docker.calls.jsonl'), 'utf8').split('\n').filter((l) => l.includes('"logs"')).length;
+  await page.waitForTimeout(7000);
+  expect(reads()).toBe(2);
+});

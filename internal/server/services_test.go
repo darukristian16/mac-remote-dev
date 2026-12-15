@@ -4,9 +4,12 @@ package server_test
 // Console's list, actions and notifications are read back over the API.
 
 import (
+	"bufio"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -401,5 +404,206 @@ func TestAnActionWhileDockerIsDownSaysSo(t *testing.T) {
 	testkit.JSON(t, res, &e)
 	if res.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(e.Error, "Cannot connect") {
 		t.Fatalf("%d %q", res.StatusCode, e.Error)
+	}
+}
+
+// logStream opens the log of a container and reads its events as they come.
+func logStream(t *testing.T, c *testkit.Console, path string, header ...string) (next func() (string, string), close func()) {
+	t.Helper()
+	req, err := http.NewRequest("GET", c.URL+path, nil)
+	must(t, err)
+	req.Header.Set(testkit.DeviceHeader, testkit.Phone)
+	if len(header) == 2 {
+		req.Header.Set(header[0], header[1])
+	}
+	res, err := http.DefaultClient.Do(req)
+	must(t, err)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("%s: %d", path, res.StatusCode)
+	}
+	t.Cleanup(func() { res.Body.Close() })
+	events := make(chan [2]string, 100)
+	go func() {
+		var name string
+		sc := bufio.NewScanner(res.Body)
+		sc.Buffer(nil, 1<<20)
+		for sc.Scan() {
+			if v, ok := strings.CutPrefix(sc.Text(), "event: "); ok {
+				name = v
+			} else if v, ok := strings.CutPrefix(sc.Text(), "data: "); ok && name != "ping" {
+				events <- [2]string{name, v}
+			}
+		}
+		events <- [2]string{"closed", ""}
+	}()
+	return func() (string, string) {
+		t.Helper()
+		select {
+		case e := <-events:
+			return e[0], e[1]
+		case <-time.After(5 * time.Second):
+			t.Fatal("no log event")
+			return "", ""
+		}
+	}, func() { res.Body.Close() }
+}
+
+func stamp(n int, text string) string {
+	return fmt.Sprintf("2026-01-02T03:04:%02d.000000000Z %s\n", n, text)
+}
+
+func TestContainerLogsStream(t *testing.T) {
+	c := servicesConsole(t, shop, testkit.Options{})
+	waitStatuses(t, c, "shop/api=running", "shop/migrate=stopped", "shop/search=running", "Other/loner=stopped")
+	follow := filepath.Join(c.Fakes.Dir, "logs.stream")
+	must(t, os.WriteFile(follow, []byte(stamp(1, "\x1b[32mready\x1b[0m")+stamp(2, "<b>not markup</b>")), 0o644))
+	docker(t, c.Fakes, shop, testkit.Rule{Args: []string{"logs"}, Follow: "logs.stream"})
+	next, _ := logStream(t, c, "/api/services/"+id('a')+"/logs")
+	var got []struct{ T, S string }
+	read := func() []string {
+		t.Helper()
+		name, data := next()
+		if name != "lines" {
+			t.Fatalf("event %s %s", name, data)
+		}
+		must(t, json.Unmarshal([]byte(data), &got))
+		var out []string
+		for _, l := range got {
+			out = append(out, l.S)
+		}
+		return out
+	}
+	if l := read(); !slices.Equal(l, []string{"ready", "<b>not markup</b>"}) {
+		t.Fatalf("%q", l)
+	}
+	s, err := os.OpenFile(follow, os.O_APPEND|os.O_WRONLY, 0o644)
+	must(t, err)
+	_, _ = s.WriteString(stamp(3, "later"))
+	must(t, s.Close())
+	if l := read(); !slices.Equal(l, []string{"later"}) {
+		t.Fatalf("%q", l)
+	}
+	want := []string{"logs", "--follow", "--timestamps", "--tail", "500", id('a')}
+	calls := c.Fakes.Calls("docker")
+	if !slices.ContainsFunc(calls, func(x testkit.Call) bool { return slices.Equal(x.Args, want) }) {
+		t.Fatal("docker logs was not run as expected")
+	}
+	must(t, os.Remove(follow)) // the container stops: docker logs ends
+	if name, data := next(); name != "end" {
+		t.Fatalf("%s %s", name, data)
+	}
+}
+
+func TestContainerLogsGoOnFromWhereTheyWere(t *testing.T) {
+	c := servicesConsole(t, shop, testkit.Options{})
+	waitStatuses(t, c, "shop/api=running", "shop/migrate=stopped", "shop/search=running", "Other/loner=stopped")
+	docker(t, c.Fakes, shop, testkit.Rule{Args: []string{"logs"}, Stdout: stamp(1, "one") + stamp(2, "two") + stamp(3, "three")})
+	at := "2026-01-02T03:04:02.000000000Z"
+	for _, tc := range []struct{ path, header string }{
+		{"/api/services/" + id('a') + "/logs?since=" + at, ""},
+		{"/api/services/" + id('a') + "/logs", at}, // the browser's own reconnect
+	} {
+		var header []string
+		if tc.header != "" {
+			header = []string{"Last-Event-ID", tc.header}
+		}
+		next, _ := logStream(t, c, tc.path, header...)
+		if name, data := next(); name != "lines" || !strings.Contains(data, "three") || strings.Contains(data, "two") {
+			t.Fatalf("%s %s", name, data)
+		}
+	}
+	calls := c.Fakes.Calls("docker")
+	if !slices.ContainsFunc(calls, func(x testkit.Call) bool {
+		// As many as the page keeps: fewer would leave a hole after a long sleep.
+		return slices.Contains(x.Args, "--since") && slices.Contains(x.Args, "2026-01-02T03:04:02Z") && slices.Contains(x.Args, "1500")
+	}) {
+		t.Fatal("docker logs was not asked for what came since")
+	}
+}
+
+func TestContainerLogsThatCannotBeRead(t *testing.T) {
+	c := servicesConsole(t, shop, testkit.Options{})
+	waitStatuses(t, c, "shop/api=running", "shop/migrate=stopped", "shop/search=running", "Other/loner=stopped")
+	docker(t, c.Fakes, shop, testkit.Rule{Args: []string{"logs"}, Stderr: "Error response from daemon: configured logging driver does not support reading\n", Exit: 1})
+	next, _ := logStream(t, c, "/api/services/"+id('a')+"/logs")
+	if name, data := next(); name != "fail" || !strings.Contains(data, "does not support reading") {
+		t.Fatalf("%s %s", name, data)
+	}
+	// Only a container that is listed, and only from the Console's own page.
+	for path, origin := range map[string]string{"/api/services/--since/logs": "", "/api/services/" + id('f') + "/logs": "",
+		"/api/services/" + id('a') + "/logs": "https://elsewhere.example"} {
+		req, err := http.NewRequest("GET", c.URL+path, nil)
+		must(t, err)
+		req.Header.Set(testkit.DeviceHeader, testkit.Phone)
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		res, err := http.DefaultClient.Do(req)
+		must(t, err)
+		res.Body.Close()
+		if res.StatusCode != http.StatusNotFound && res.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s %s: %d", path, origin, res.StatusCode)
+		}
+	}
+}
+
+func TestLeavingTheLogStopsDockerLogs(t *testing.T) {
+	c := servicesConsole(t, shop, testkit.Options{})
+	waitStatuses(t, c, "shop/api=running", "shop/migrate=stopped", "shop/search=running", "Other/loner=stopped")
+	must(t, os.WriteFile(filepath.Join(c.Fakes.Dir, "logs.stream"), []byte(stamp(1, "one")), 0o644))
+	docker(t, c.Fakes, shop, testkit.Rule{Args: []string{"logs"}, Follow: "logs.stream"})
+	running := func() bool {
+		return exec.Command("pgrep", "-f", c.Fakes.Dir+"/docker logs").Run() == nil
+	}
+	next, leave := logStream(t, c, "/api/services/"+id('a')+"/logs")
+	next()
+	if !running() {
+		t.Fatal("no docker logs while the page reads it")
+	}
+	leave()
+	for end := time.Now().Add(5 * time.Second); running(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("docker logs outlived its reader")
+		}
+	}
+}
+
+// A container that floods its log sends the page at most ten batches a second, the newest lines, and
+// says how many it left out.
+func TestAFloodedLogIsBatchedAndSaysWhatItSkipped(t *testing.T) {
+	c := servicesConsole(t, shop, testkit.Options{})
+	waitStatuses(t, c, "shop/api=running", "shop/migrate=stopped", "shop/search=running", "Other/loner=stopped")
+	var flood strings.Builder
+	for i := range 6000 {
+		fmt.Fprintf(&flood, "2026-01-02T03:04:05.%09dZ line %d\n", i, i)
+	}
+	docker(t, c.Fakes, shop, testkit.Rule{Args: []string{"logs"}, Stdout: flood.String()})
+	next, _ := logStream(t, c, "/api/services/"+id('a')+"/logs")
+	var batches, lines, skipped int
+	var last string
+	for {
+		name, data := next()
+		if name == "end" {
+			break
+		}
+		var got []struct{ T, S string }
+		must(t, json.Unmarshal([]byte(data), &got))
+		batches++
+		for _, l := range got {
+			var n int
+			if _, err := fmt.Sscanf(l.S, "… %d lines skipped", &n); err == nil {
+				skipped += n
+				continue
+			}
+			lines++
+			last = l.S
+		}
+		// With its "skipped" line a batch must fit what the page keeps, or the page drops that line first.
+		if len(got) > 1500 {
+			t.Fatalf("a batch of %d lines", len(got))
+		}
+	}
+	if batches > 20 || lines+skipped != 6000 || last != "line 5999" {
+		t.Fatalf("%d batches, %d lines, %d skipped, last %q", batches, lines, skipped, last)
 	}
 }
