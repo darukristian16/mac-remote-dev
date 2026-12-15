@@ -3,7 +3,7 @@
  * reads the Host every few seconds and tells the page when something changed at the precision shown.
  */
 import { useEffect } from 'preact/hooks';
-import { get, healthChanged } from './api';
+import { get, healthChanged, link } from './api';
 import { Store, useStore } from './store';
 import { Section } from './ui/Page';
 import { StatusLabel, type Status } from './ui/StatusShape';
@@ -28,7 +28,9 @@ async function load() {
 /** The Host's health, read now and again whenever the Host says it changed. */
 export function useHealth(): HostHealth | null {
   const changed = useStore(healthChanged);
-  useEffect(() => { void load(); }, [changed]);
+  const online = useStore(link) === 'online';
+  // Again when the Host is back: a failed read or a missed event leaves nothing else to ask again.
+  useEffect(() => { if (online) void load(); }, [changed, online]);
   return useStore(health);
 }
 

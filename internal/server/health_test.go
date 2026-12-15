@@ -285,3 +285,14 @@ func TestTailscaleAlreadySignedOutAtStartIsNotPushed(t *testing.T) {
 	waitHealth(t, c, "signed out", func(h hostHealth) bool { return h.Tailscale.SignedIn == "no" })
 	b.Nothing(t)
 }
+
+// Both a nearly full disk and a signed-out Tailscale are told; the pill shows the first, and it is the way in.
+func TestSignedOutComesBeforeANearlyFullDisk(t *testing.T) {
+	c := healthConsole(t, testkit.Options{})
+	setFlag(t, c, "disk-full", true)
+	setFlag(t, c, "signed-out", true)
+	h := waitHealth(t, c, "both warnings", func(h hostHealth) bool { return len(h.Warnings) == 2 })
+	if h.Warnings[0].Kind != "tailscale" || h.Warnings[1].Kind != "disk" {
+		t.Errorf("warnings %v", h.Warnings)
+	}
+}

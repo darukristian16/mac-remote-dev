@@ -140,13 +140,14 @@ func (w *Watcher) read(ctx context.Context) {
 	s.Disk = w.disk(ctx)
 	s.CPU, s.Memory = w.top(ctx)
 	s.Tailscale = w.tailscale(ctx)
+	// Signed out first: it is the owner's way in that is at risk, and the pill shows the first.
+	if s.Tailscale.State == "NeedsLogin" {
+		s.Warnings = append(s.Warnings, Warning{"tailscale", "Tailscale signed out"})
+	}
 	if s.Disk != nil && s.Disk.UsedPct > DiskWarnPct {
 		s.Warnings = append(s.Warnings, Warning{"disk", fmt.Sprintf("Disk %d%%", s.Disk.UsedPct)})
 	}
-	switch s.Tailscale.State {
-	case "NeedsLogin":
-		s.Warnings = append(s.Warnings, Warning{"tailscale", "Tailscale signed out"})
-	case "Stopped":
+	if s.Tailscale.State == "Stopped" {
 		s.Warnings = append(s.Warnings, Warning{"tailscale", "Tailscale off"})
 	}
 	events := w.events(s)
@@ -215,9 +216,9 @@ func changeKey(s Snapshot) string {
 }
 
 func (w *Watcher) run(ctx context.Context, name string, args ...string) (string, bool) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	res, err := w.o.Programs.Run(ctx, "", name, args...)
+	res, err := w.o.Programs.Run(runCtx, "", name, args...)
 	if err != nil || res.ExitCode != 0 {
 		// Said once, not at every reading.
 		if ctx.Err() == nil && !w.failing[name] {
