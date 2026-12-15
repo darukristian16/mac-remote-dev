@@ -5,8 +5,9 @@ import (
 	"unicode/utf8"
 )
 
-// maxHold is the most of an unfinished escape sequence that is waited on; past it, it is dropped.
-const maxHold = 64
+// maxHold is the most of an unfinished escape sequence that is waited on (a title or a link can be
+// long); past it, it is dropped.
+const maxHold = 4096
 
 // clean turns a command's raw terminal output into text the page can show: colours, cursor moves
 // and titles are removed, "\r\n" is a newline, and a lone "\r" stays so the page can overwrite the

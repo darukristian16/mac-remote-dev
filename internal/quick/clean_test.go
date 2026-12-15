@@ -52,3 +52,18 @@ func TestCleanHoldsBackWhatItCannotTellYet(t *testing.T) {
 		}
 	}
 }
+
+// A link or title can be long: a piece that ends inside one waits for the rest.
+func TestCleanWaitsForALongTitle(t *testing.T) {
+	long := "\x1b]8;;https://example.com/" + string(make([]byte, 0))
+	for i := 0; i < 300; i++ {
+		long += "segment-"
+	}
+	text, keep := clean([]byte("a"+long), false)
+	if text != "a" || keep != len(long) {
+		t.Fatalf("held back %d of %d, text %q", keep, len(long), text)
+	}
+	if text, _ := clean([]byte("a"+long+"\x1b\\b"), true); text != "ab" {
+		t.Errorf("whole: %q", text)
+	}
+}

@@ -55,7 +55,7 @@ type Console interface {
 }
 
 // Combine is the Console the local endpoint serves: the Claude sessions and the Quick commands
-// together (the sessions alone if q is nil). What is in use counts both; turning off stops both, and says so if either did not stop.
+// together (the sessions alone if q is nil). What is in use counts both; turning off stops both.
 func Combine(s *sessions.Supervisor, q *quick.Service) Console {
 	if q == nil {
 		return s
@@ -74,8 +74,17 @@ func (c combined) Usage(ctx context.Context) sessions.Usage {
 	return u
 }
 
+// Shutdown stops the Quick commands, then ends the sessions. If either fails the Console stays on:
+// runs may start again, and sessions are allowed again by the Supervisor itself.
 func (c combined) Shutdown(ctx context.Context) error {
-	return errors.Join(c.Supervisor.Shutdown(ctx), c.q.Shutdown(ctx))
+	if err := c.q.Shutdown(ctx); err != nil {
+		return err // before any session was ended
+	}
+	if err := c.Supervisor.Shutdown(ctx); err != nil {
+		c.q.Resume()
+		return err
+	}
+	return nil
 }
 
 // Handler serves the local endpoint.

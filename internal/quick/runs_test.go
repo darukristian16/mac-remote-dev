@@ -448,3 +448,16 @@ func TestTheCommandLineIsTheSavedOne(t *testing.T) {
 		t.Error("a run started in a folder that is not a Project's")
 	}
 }
+
+// tmux expands # in the command that keeps the output: a folder with one in its name still works.
+func TestOutputIsKeptInAFolderWithAHashInItsName(t *testing.T) {
+	h := newHost(t)
+	h.dir = filepath.Join(filepath.Dir(h.dir), "out #S (v2)")
+	s := h.service()
+	c := h.command("Hash", "echo kept", false)
+	r, _ := s.Start(context.Background(), h.project, c.ID, false)
+	waitState(t, s, r.ID, Done)
+	if got := output(t, s, r.ID); got != "kept\n" {
+		t.Errorf("output %q", got)
+	}
+}

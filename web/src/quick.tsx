@@ -384,7 +384,10 @@ export function ConfirmRunSheet({ open, project, command }: { open: boolean; pro
   const p = useStore(projectList)?.projects.find((x) => x.id === project);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  useEffect(() => { if (open && !c) void loadCommands(project); }, [open, project]);
+  // What is shown is what the Host has now, not what this page saw earlier (it may have been edited
+  // from another device): the sheet starts afresh at each open, so this runs once, and Run waits for it.
+  const [fresh, setFresh] = useState(false);
+  useEffect(() => { void loadCommands(project).then(() => setFresh(true)); }, [project]);
 
   const onRun = async () => {
     setBusy(true); setErr('');
@@ -395,7 +398,7 @@ export function ConfirmRunSheet({ open, project, command }: { open: boolean; pro
       {c && <pre class="cmd">{c.command}</pre>}
       <p class="meta">In {p?.path ?? 'this Project'}. This Quick command is marked “ask first”.</p>
       {err && <FieldError reason={err} />}
-      <button type="button" class="btn btn-primary btn-block" onClick={onRun} disabled={!online || busy || !c} aria-busy={busy}>
+      <button type="button" class="btn btn-primary btn-block" onClick={onRun} disabled={!online || busy || !c || !fresh} aria-busy={busy}>
         {busy ? <><span class="spin" aria-hidden="true" /><span class="sr">Starting</span></> : <><Icon of={Play} />Run{c ? ` ${c.name}` : ''}</>}
       </button>
     </Sheet>

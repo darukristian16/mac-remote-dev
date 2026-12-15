@@ -277,7 +277,7 @@ func (s *Service) Start(ctx context.Context, project, commandID string, confirme
 		{"set-option", "-t", name, tagRun, id},
 		{"set-option", "-t", name, "status", "off"},
 		{"set-option", "-w", "-t", name + ":", "remain-on-exit", "on"},
-		{"pipe-pane", "-t", name + ":", capture(s.o.MaxOutput, out)},
+		{"pipe-pane", "-t", name + ":", strings.ReplaceAll(capture(s.o.MaxOutput, out), "#", "##")}, // tmux expands # in a command
 		{"respawn-pane", "-k", "-t", name + ":", "-c", project, s.o.Shell, "-i", "-l", "-c", cmd.Command},
 	} {
 		if _, err := s.tmux(ctx, args...); err != nil {
@@ -311,10 +311,21 @@ func (s *Service) Stop(ctx context.Context, id string) (Run, error) {
 		return r, ErrNotRunning
 	}
 	// Settled first, so a look at tmux in between does not call it Interrupted.
+	was := s.runs[i]
 	s.settle(i, Stopped, 0, "")
 	r := snapshot(s.runs[i])
 	s.mu.Unlock()
-	_, _ = s.tmux(ctx, "kill-session", "-t", "="+Prefix+id[:8])
+	if _, err := s.tmux(ctx, "kill-session", "-t", "="+Prefix+id[:8]); err != nil && !noSession(err) {
+		// It is going still: it stays a run that is going, and the owner is told it was not stopped.
+		s.mu.Lock()
+		if j := slices.IndexFunc(s.runs, func(x Run) bool { return x.ID == id }); j >= 0 && s.runs[j].State == Stopped {
+			s.runs[j] = was
+			s.busy[was.CommandID] = id
+		}
+		s.mu.Unlock()
+		log.Printf("quick: stop %s: %v", id, err)
+		return snapshot(was), reason(500, "tmux could not close it, so it is still running.")
+	}
 	s.afterSettle()
 	return r, nil
 }
@@ -436,6 +447,15 @@ func (s *Service) panes(ctx context.Context) (map[string]pane, bool) {
 func (s *Service) Sync(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, hostTimeout)
 	defer cancel()
+	// Only the runs going before tmux is asked: one that starts meanwhile is not in the answer.
+	s.mu.Lock()
+	asked := map[string]bool{}
+	for _, r := range s.runs {
+		if r.State == Running {
+			asked[r.ID] = true
+		}
+	}
+	s.mu.Unlock()
 	found, ok := s.panes(ctx)
 	if !ok || ctx.Err() != nil {
 		return
@@ -445,7 +465,7 @@ func (s *Service) Sync(ctx context.Context) {
 	changed := false
 	s.mu.Lock()
 	for i, r := range s.runs {
-		if r.State != Running {
+		if r.State != Running || !asked[r.ID] {
 			continue
 		}
 		name := Prefix + r.ID[:8]
@@ -534,15 +554,21 @@ func (s *Service) Shutdown(ctx context.Context) (err error) {
 	}
 	s.mu.Unlock()
 	var errs []error
+	notClosed := map[string]bool{}
 	for _, n := range names {
-		if _, err := s.tmux(ctx, "kill-session", "-t", "="+n); err != nil {
+		// A window that is gone already (its command ended just now) is what was wanted.
+		if _, err := s.tmux(ctx, "kill-session", "-t", "="+n); err != nil && !noSession(err) {
 			errs = append(errs, err)
+			notClosed[n] = true
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
-		// The Console stays on, and what did not close is going still.
+		// The Console stays on; what did not close is going still, and only that is put back.
 		s.mu.Lock()
 		for _, r := range settled {
+			if !notClosed[Prefix+r.ID[:8]] {
+				continue
+			}
 			if i := slices.IndexFunc(s.runs, func(x Run) bool { return x.ID == r.ID }); i >= 0 {
 				s.runs[i] = r
 				s.busy[r.CommandID] = r.ID
@@ -654,6 +680,20 @@ func (s *Service) tmux(ctx context.Context, args ...string) (string, error) {
 func capture(max int64, file string) string {
 	return "/usr/bin/perl -e '$|=1; $m=" + strconv.FormatInt(max, 10) +
 		"; while ($m>0 && ($n=sysread(STDIN,$b,65536))) { $b=substr($b,0,$m) if $n>$m; $m-=length $b; syswrite(STDOUT,$b) }' >> " + shellQuote(file)
+}
+
+// noSession says tmux had no such session: it was closed already.
+func noSession(err error) bool {
+	m := err.Error()
+	return strings.Contains(m, "can't find session") || strings.Contains(m, "no server running") || strings.Contains(m, "error connecting")
+}
+
+// Resume allows runs to start again after a Shutdown that was given up on, because something else
+// the Console ends did not end: the Console is still on.
+func (s *Service) Resume() {
+	s.mu.Lock()
+	s.off = false
+	s.mu.Unlock()
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
