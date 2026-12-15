@@ -16,10 +16,11 @@ export type Screen =
   | { s: 'host' } | { s: 'licences' } | { s: 'licence'; id: string }
   | { s: 'project'; id: string } | { s: 'service'; id: string } | { s: 'hidden' } | { s: 'scrollback'; id: string }
   /** seen: the sessions this screen showed before it followed /clear to this one. */
-  | { s: 'session'; id: string; seen?: string[] };
+  | { s: 'session'; id: string; seen?: string[] } | { s: 'run'; id: string };
 
 export type Sheet = { s: 'appearance' } | { s: 'addProject' } | { s: 'newSession'; path: string } | { s: 'notifications' } | { s: 'endSession'; id: string }
-  | { s: 'allow'; id: string; ask: string };
+  | { s: 'allow'; id: string; ask: string }
+  | { s: 'quick'; project: string; id?: string } | { s: 'confirmRun'; project: string; command: string } | { s: 'stopRun'; id: string };
 
 export interface NavState {
   tab: Tab;

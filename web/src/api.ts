@@ -25,6 +25,9 @@ export const servicesChanged = new Store<number>(0);
 /** Counts the stream's "health" events: the Host's disk, CPU, memory or Tailscale changed, read it again. */
 export const healthChanged = new Store<number>(0);
 
+/** Counts the stream's "runs" events: a Quick command run started or ended on the Host. */
+export const runsChanged = new Store<number>(0);
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
@@ -109,6 +112,7 @@ export function connect() {
   es.addEventListener('projects', () => { seen(); arm(); projectsChanged.update((n) => n + 1); });
   es.addEventListener('sessions', () => { seen(); arm(); sessionsChanged.update((n) => n + 1); });
   es.addEventListener('services', () => { seen(); arm(); servicesChanged.update((n) => n + 1); });
+  es.addEventListener('runs', () => { seen(); arm(); runsChanged.update((n) => n + 1); });
   es.addEventListener('health', () => { seen(); arm(); healthChanged.update((n) => n + 1); });
   es.onerror = () => {
     lost();

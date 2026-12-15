@@ -6,6 +6,7 @@ import { Shell } from './ui/Shell';
 import { AppearanceSheet, renderScreen, screenKey } from './screens';
 import { AddProjectSheet } from './projects';
 import { AllowSheet } from './ask';
+import { ConfirmRunSheet, QuickSheet, StopRunSheet } from './quick';
 import { NotificationsSheet, startNotify } from './notify';
 import { EndSessionSheet, NewSessionSheet, sessionList, useSessions } from './sessions';
 import { current, nav, startNav, type Sheet } from './nav';
@@ -35,12 +36,20 @@ function App() {
   const lastSheet = useRef<Sheet | null>(null);
   if (n.sheet) lastSheet.current = n.sheet;
   const ls = lastSheet.current;
+  // A sheet of the Quick commands starts afresh each time it opens, with what it was opened for.
+  const opens = useRef({ seq: 0, was: false });
+  if (n.sheet && !opens.current.was) opens.current.seq++;
+  opens.current.was = !!n.sheet;
+  const seq = opens.current.seq;
   const sheet = ls?.s === 'appearance' ? <AppearanceSheet open={!!n.sheet} />
     : ls?.s === 'notifications' ? <NotificationsSheet open={!!n.sheet} />
     : ls?.s === 'addProject' ? <AddProjectSheet open={!!n.sheet} />
     : ls?.s === 'newSession' ? <NewSessionSheet open={!!n.sheet} path={ls.path} />
     : ls?.s === 'endSession' ? <EndSessionSheet open={!!n.sheet} id={ls.id} />
-    : ls?.s === 'allow' ? <AllowSheet open={!!n.sheet} id={ls.id} ask={ls.ask} /> : null;
+    : ls?.s === 'allow' ? <AllowSheet open={!!n.sheet} id={ls.id} ask={ls.ask} />
+    : ls?.s === 'quick' ? <QuickSheet key={seq} open={!!n.sheet} project={ls.project} id={ls.id} />
+    : ls?.s === 'confirmRun' ? <ConfirmRunSheet key={seq} open={!!n.sheet} project={ls.project} command={ls.command} />
+    : ls?.s === 'stopRun' ? <StopRunSheet key={seq} open={!!n.sheet} id={ls.id} /> : null;
 
   return (
     <Shell tab={n.tab} screenKey={key} dir={n.dir} sheet={sheet} badges={{ sessions: needs }}>
