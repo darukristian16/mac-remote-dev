@@ -4,11 +4,11 @@
 
 **Blocked by:** 07
 
-**Status:** built, needs Phone check
+**Status:** done (PR #27; Phone check passed 2026-12-15)
 
-- [ ] Logs stream over SSE and follow the tail
-- [ ] Scrolling up stops following and shows jump-to-latest; tapping it resumes
-- [ ] API-seam test with a fake `docker logs` stream; Playwright test for follow and jump
+- [x] Logs stream over SSE and follow the tail
+- [x] Scrolling up stops following and shows jump-to-latest; tapping it resumes
+- [x] API-seam test with a fake `docker logs` stream; Playwright test for follow and jump
 
 Spec: `.scratch/console/SPEC.md`.
 
