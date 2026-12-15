@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
 	"github.com/darukristian16/mac-remote-dev/internal/local"
 	"github.com/darukristian16/mac-remote-dev/internal/power"
+	"github.com/darukristian16/mac-remote-dev/internal/quick"
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 )
 
@@ -37,7 +39,9 @@ func hostAgent(binDir, home string) (hostprog.Programs, *power.Agent, error) {
 		Plist:    filepath.Join(home, "Library", "LaunchAgents", power.Label+".plist"),
 		Socket:   filepath.Join(support, "console.sock"),
 		Leftovers: func(ctx context.Context) error {
-			return sessions.New(sessions.Options{Programs: progs, Board: filepath.Join(support, "sessions.json")}).Shutdown(ctx)
+			return errors.Join(
+				sessions.New(sessions.Options{Programs: progs, Board: filepath.Join(support, "sessions.json")}).Shutdown(ctx),
+				quick.New(quick.Options{Programs: progs, State: filepath.Join(support, "runs.json"), Dir: quickDir(home)}).Shutdown(ctx))
 		},
 	}, nil
 }

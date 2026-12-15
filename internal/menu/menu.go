@@ -91,7 +91,7 @@ func Render(s State) View {
 	u := s.Usage
 	v.Status = "On"
 	v.Usage = strings.Join([]string{memory(u.Memory), count(len(u.Sessions), "Claude session"),
-		count(u.DevServers, "dev server"), count(u.Previews, "Preview")}, " · ")
+		count(u.DevServers, "dev server"), count(u.Quick, "Quick command"), count(u.Previews, "Preview")}, " · ")
 	v.CanOpen = webAddress(u.URL)
 	return v
 }
@@ -172,6 +172,9 @@ func question(s State) string {
 	}
 	if u.DevServers > 0 {
 		parts = append(parts, "Stops "+count(u.DevServers, "dev server")+".")
+	}
+	if u.Quick > 0 {
+		parts = append(parts, "Stops "+count(u.Quick, "running Quick command")+".")
 	}
 	if u.Previews > 0 {
 		parts = append(parts, "Closes "+count(u.Previews, "Preview")+".")

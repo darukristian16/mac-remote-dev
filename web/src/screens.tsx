@@ -12,6 +12,7 @@ import { SkeletonRows } from './ui/SkeletonRows';
 import { PilotLight, StatusLabel } from './ui/StatusShape';
 import { Sheet } from './ui/Sheet';
 import { HiddenProjects, ProjectScreen, Projects } from './projects';
+import { RunScreen } from './quick';
 import { ServiceScreen, Services } from './services';
 import { ScrollbackScreen, SessionScreen, SessionsBoard } from './sessions';
 import { getText, hostInfo, link } from './api';
@@ -154,6 +155,7 @@ export function renderScreen(s: Screen) {
     case 'hidden': return <HiddenProjects />;
     case 'session': return <SessionScreen id={s.id} seen={s.seen} />;
     case 'scrollback': return <ScrollbackScreen id={s.id} />;
+    case 'run': return <RunScreen id={s.id} />;
   }
 }
 

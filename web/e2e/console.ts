@@ -22,10 +22,10 @@ export interface RunningConsole {
   restart(): Promise<void>;
 }
 
-function launch(addr: string, fakes: string, home: string, config: string): Promise<{ proc: ChildProcess; url: string }> {
+function launch(addr: string, fakes: string, home: string, config: string, env: NodeJS.ProcessEnv): Promise<{ proc: ChildProcess; url: string }> {
   return new Promise((ok, fail) => {
     const proc = spawn(BIN, ['--dev-listen', addr, '--dev-device', 'phone', '--allow', 'laptop,phone',
-      '--bin-dir', fakes, '--heartbeat', '500ms', '--home', home, '--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
+      '--bin-dir', fakes, '--heartbeat', '500ms', '--home', home, '--config', config], { stdio: ['ignore', 'pipe', 'pipe'], env });
     let out = '';
     const timer = setTimeout(() => fail(new Error('console did not start:\n' + out)), 10_000);
     proc.stderr!.on('data', (b: Buffer) => {
@@ -37,12 +37,14 @@ function launch(addr: string, fakes: string, home: string, config: string): Prom
   });
 }
 
-export async function startConsole(): Promise<RunningConsole> {
+/** `env` is added to the Console's own environment (SHELL, for the shell a Quick command runs in). */
+export async function startConsole(extraEnv: Record<string, string> = {}): Promise<RunningConsole> {
+  const env = { ...process.env, ...extraEnv };
   const fakes = mkdtempSync(join(tmpdir(), 'console-fakes-'));
   execFileSync(join(import.meta.dirname, 'fakes.sh'), [FAKEPROG, fakes]);
   const home = mkdtempSync(join(tmpdir(), 'console-home-'));
   const config = join(mkdtempSync(join(tmpdir(), 'console-config-')), 'config.json');
-  let { proc, url } = await launch('127.0.0.1:0', fakes, home, config);
+  let { proc, url } = await launch('127.0.0.1:0', fakes, home, config, env);
   const addr = url.replace('http://', '');
   const stop = () => new Promise<void>((done) => {
     if (proc.exitCode !== null) return done();
@@ -52,7 +54,7 @@ export async function startConsole(): Promise<RunningConsole> {
   });
   return {
     url, fakes, home, config, stop,
-    async restart() { ({ proc } = await launch(addr, fakes, home, config)); },
+    async restart() { ({ proc } = await launch(addr, fakes, home, config, env)); },
   };
 }
 

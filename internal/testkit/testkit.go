@@ -31,6 +31,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/local"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
 	"github.com/darukristian16/mac-remote-dev/internal/push"
+	"github.com/darukristian16/mac-remote-dev/internal/quick"
 	"github.com/darukristian16/mac-remote-dev/internal/server"
 	"github.com/darukristian16/mac-remote-dev/internal/services"
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
@@ -86,6 +87,10 @@ type Options struct {
 	Poll time.Duration
 	// Services watches the fake docker's containers.
 	Services bool
+	// Quick runs Quick commands, on the Programs (use a real tmux on its own socket for them to run).
+	Quick bool
+	// QuickShell is the shell runs use; default /bin/zsh.
+	QuickShell string
 	// Health watches the fake df, top, sysctl and tailscale.
 	Health bool
 	// Push turns notifications on, sent to this stand-in push service.
@@ -187,6 +192,18 @@ func Start(t testing.TB, o Options) *Console {
 		go func() { hw.Run(ctx); close(hwDone) }()
 		t.Cleanup(func() { cancel(); <-hwDone })
 	}
+	var qs *quick.Service
+	if o.Quick {
+		qo := quick.Options{Programs: progs, Store: ps.Store(), Shell: o.QuickShell, Dir: filepath.Join(filepath.Dir(o.Config), "runs"),
+			State: filepath.Join(filepath.Dir(o.Config), "runs.json"), Poll: 50 * time.Millisecond, OnChange: func() { hub.Notify("runs") }}
+		if notices != nil {
+			qo.OnEvent = notices.Run
+		}
+		qs = quick.New(qo)
+		qsDone := make(chan struct{})
+		go func() { qs.Run(ctx); close(qsDone) }()
+		t.Cleanup(func() { cancel(); <-qsDone })
+	}
 	ss := sessions.New(sessions.Options{OnEvent: onEvent, Programs: progs, Shell: o.Shell, Poll: o.Poll,
 		Board: filepath.Join(filepath.Dir(o.Config), "sessions.json"), Boot: o.Boot,
 		StartCheck: o.StartCheck, EndWait: time.Second, OnChange: func() { hub.Notify("sessions") },
@@ -207,10 +224,10 @@ func Start(t testing.TB, o Options) *Console {
 	}
 	sockCtx, stopSocket := context.WithCancel(ctx)
 	sockDone := make(chan struct{})
-	go func() { _ = local.Serve(sockCtx, ln, local.Handler(ss)); close(sockDone) }()
+	go func() { _ = local.Serve(sockCtx, ln, local.Handler(local.Combine(ss, qs))); close(sockDone) }()
 	h := server.New(server.Config{
 		Resolver: Resolver, Allow: []string{Laptop, Phone}, Programs: progs,
-		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat, Projects: ps, Sessions: ss, Hub: hub, Push: pusher, Services: sw, Health: hw,
+		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat, Projects: ps, Sessions: ss, Hub: hub, Push: pusher, Services: sw, Health: hw, Quick: qs,
 		Transcripts: transcripts.New(filepath.Join(o.Home, ".claude", "projects")),
 	})
 	s := httptest.NewServer(h)

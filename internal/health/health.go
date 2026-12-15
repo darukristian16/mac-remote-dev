@@ -331,8 +331,15 @@ func (w *Watcher) tailscale(ctx context.Context) Tailscale {
 	}
 	var st struct{ BackendState string }
 	if err := json.Unmarshal([]byte(out), &st); err != nil || st.BackendState == "" {
+		// An answer with exit 0 that is not status (the app's command says so in words when it
+		// cannot start): said once, with the first of it, so the log shows why this is unknown.
+		if !w.failing["tailscale-text"] {
+			w.failing["tailscale-text"] = true
+			log.Printf("health: tailscale status did not answer with status: %q", firstRunes(out, 100))
+		}
 		return unknown
 	}
+	delete(w.failing, "tailscale-text")
 	t := Tailscale{State: st.BackendState, SignedIn: "unknown"}
 	switch st.BackendState {
 	case "Running", "Starting", "Stopped", "NeedsMachineAuth":
@@ -341,4 +348,12 @@ func (w *Watcher) tailscale(ctx context.Context) Tailscale {
 		t.SignedIn = "no"
 	}
 	return t
+}
+
+func firstRunes(s string, n int) string {
+	if r := []rune(strings.TrimSpace(s)); len(r) > n {
+		return string(r[:n]) + "…"
+	} else {
+		return string(r)
+	}
 }

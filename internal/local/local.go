@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/darukristian16/mac-remote-dev/internal/quick"
 	"github.com/darukristian16/mac-remote-dev/internal/sessions"
 )
 
@@ -51,6 +52,39 @@ type Console interface {
 	Hooks
 	Usage(ctx context.Context) sessions.Usage
 	Shutdown(ctx context.Context) error
+}
+
+// Combine is the Console the local endpoint serves: the Claude sessions and the Quick commands
+// together (the sessions alone if q is nil). What is in use counts both; turning off stops both.
+func Combine(s *sessions.Supervisor, q *quick.Service) Console {
+	if q == nil {
+		return s
+	}
+	return combined{s, q}
+}
+
+type combined struct {
+	*sessions.Supervisor
+	q *quick.Service
+}
+
+func (c combined) Usage(ctx context.Context) sessions.Usage {
+	u := c.Supervisor.Usage(ctx)
+	u.Quick = c.q.Running()
+	return u
+}
+
+// Shutdown stops the Quick commands, then ends the sessions. If either fails the Console stays on:
+// runs may start again, and sessions are allowed again by the Supervisor itself.
+func (c combined) Shutdown(ctx context.Context) error {
+	if err := c.q.Shutdown(ctx); err != nil {
+		return err // before any session was ended
+	}
+	if err := c.Supervisor.Shutdown(ctx); err != nil {
+		c.q.Resume()
+		return err
+	}
+	return nil
 }
 
 // Handler serves the local endpoint.

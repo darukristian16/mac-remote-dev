@@ -94,14 +94,20 @@ async function sendTest() {
 }
 
 /**
- * Opens what a notification is about: a session's Terminal screen, a container's screen or Host
- * health; or the tab, if that one cannot open.
+ * Opens what a notification is about: a session's Terminal screen, a container's screen, a Quick command's
+ * run or Host health; or the tab, if that one cannot open.
  */
 async function openFrom(url: string) {
   const open = new URL(url, location.origin).searchParams.get('open');
   if (open === 'host') { openScreens('home', [{ s: 'host' }]); return; }
-  const [, what, id] = open?.match(/^(session|service):(.+)$/) ?? [];
+  const [, what, id] = open?.match(/^(session|service|run):(.+)$/) ?? [];
   if (!id) return;
+  if (what === 'run') {
+    // The run's Project, then the run on top of it: Back goes to the Project.
+    try { openScreens('projects', [{ s: 'project', id: (await get<{ project: string }>(`/api/runs/${encodeURIComponent(id)}`)).project }, { s: 'run', id }]); }
+    catch { openScreens('projects', []); }
+    return;
+  }
   if (what === 'service') {
     let list: ServiceList = { groups: [] };
     try { list = await get<ServiceList>('/api/services'); } catch { /* the Services tab, with the banner */ }

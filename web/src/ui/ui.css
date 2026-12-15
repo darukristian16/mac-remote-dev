@@ -354,6 +354,19 @@ body:has(.actionbar) .toasts { bottom: calc(var(--tabbar) + var(--row) + env(saf
 @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
 @media (min-width: 900px) { .toasts { left: var(--rail); } .toasts, body:has(.actionbar) .toasts { bottom: calc(var(--s-8) + var(--row)); } }
 
+/* ---- Quick commands --------------------------------------------------------------------------- */
+.section-actions { display: flex; align-items: center; gap: var(--s-2); }
+.qgrid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-2); }
+.qbtn {
+  min-height: 76px; min-width: 0; border: none; border-radius: var(--r-sm); background: var(--surface); color: inherit; text-align: left;
+  padding: var(--s-3) var(--s-4); display: flex; flex-direction: column; justify-content: space-between; gap: var(--s-2);
+}
+.qbtn:active { background: var(--surface-2); }
+.qbtn:disabled { opacity: 0.6; }
+.qbtn .q-name { font: var(--t-row); display: flex; gap: var(--s-2); align-items: center; min-width: 0; }
+.qbtn .q-name svg { color: var(--accent); flex: none; }
+.qbtn.confirm .q-name svg { color: var(--warn); }
+
 /* ---- a container's log ------------------------------------------------------------------------ */
 .logs { position: relative; }
 .logs-box {

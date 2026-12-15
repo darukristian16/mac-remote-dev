@@ -83,6 +83,9 @@ func (s *Service) Find(id string) (Project, error) {
 	return p, nil
 }
 
+// Store is the central config the Projects, and the Quick commands, are kept in.
+func (s *Service) Store() *config.Store { return s.store }
+
 // Home is the owner's home folder (~), canonical.
 func (s *Service) Home() string { return s.home }
 

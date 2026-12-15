@@ -16,12 +16,24 @@ import (
 
 // Version is the file format this build writes. A file with a higher version is refused, so an
 // older Console never drops what a newer one stored.
-const Version = 3
+const Version = 4
 
 // File is the whole config file.
 type File struct {
 	Version  int      `json:"version"`
 	Projects Projects `json:"projects"`
+	// Quick holds each Project's Quick commands, by the Project's canonical path (version 4; an older
+	// Console would drop them, so it refuses the file).
+	Quick map[string][]Quick `json:"quick"`
+}
+
+// Quick is one Quick command: a name, the command line, and whether a tap asks first.
+type Quick struct {
+	// ID is made when it is saved and never changes, so a run still knows its command after a rename.
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Command string `json:"command"`
+	Confirm bool   `json:"confirm,omitempty"`
 }
 
 // Projects holds the owner's changes to the discovered list, by canonical absolute path.
@@ -38,6 +50,11 @@ func (f File) clone() File {
 	f.Projects.Added = slices.Clone(f.Projects.Added)
 	f.Projects.Hidden = slices.Clone(f.Projects.Hidden)
 	f.Projects.Pinned = slices.Clone(f.Projects.Pinned)
+	q := make(map[string][]Quick, len(f.Quick))
+	for k, v := range f.Quick {
+		q[k] = slices.Clone(v)
+	}
+	f.Quick = q
 	return f
 }
 
@@ -121,6 +138,9 @@ func writeAtomic(path string, f File) error {
 	}
 	if f.Projects.Pinned == nil {
 		f.Projects.Pinned = []string{}
+	}
+	if f.Quick == nil {
+		f.Quick = map[string][]Quick{}
 	}
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
