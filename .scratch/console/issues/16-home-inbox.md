@@ -4,7 +4,7 @@
 
 **Blocked by:** 05, 07, 14, 15, 21
 
-**Status:** built, waiting for the Phone check (branch console/16-home-inbox)
+**Status:** done (PR #30); Phone check passed 2026-12-16 (owner: "work", with screenshots)
 
 - [x] Each event creates a Home item with its action (session Needs you or Failed: Open; Service: Restart and Logs; Quick command: See output; disk: Open Host health; Tailscale: Details); a Needs-you session item clears itself when the session moves on
 - [x] Dismiss and Clear all; unread count on the Home tab
