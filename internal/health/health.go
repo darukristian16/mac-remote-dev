@@ -215,10 +215,12 @@ func changeKey(s Snapshot) string {
 	return b.String()
 }
 
+// run runs a program. The Tailscale app's command starts its window instead of answering when
+// TERM is not set, as under launchd; "dumb" makes it answer.
 func (w *Watcher) run(ctx context.Context, name string, args ...string) (string, bool) {
 	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	res, err := w.o.Programs.Run(runCtx, "", name, args...)
+	res, err := w.o.Programs.RunEnv(runCtx, "", []string{"TERM=dumb"}, name, args...)
 	if err != nil || res.ExitCode != 0 {
 		// Said once, not at every reading.
 		if ctx.Err() == nil && !w.failing[name] {

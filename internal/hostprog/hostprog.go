@@ -95,12 +95,20 @@ var ErrNotConfigured = errors.New("program not configured")
 // Run runs a configured program to completion. A non-zero exit is not an error: it is in Result.
 // An error means the program could not be started (or ctx ended it).
 func (p Programs) Run(ctx context.Context, dir, name string, args ...string) (Result, error) {
+	return p.RunEnv(ctx, dir, nil, name, args...)
+}
+
+// RunEnv is Run with extra environment variables, added to the Console's own.
+func (p Programs) RunEnv(ctx context.Context, dir string, env []string, name string, args ...string) (Result, error) {
 	path, ok := p[name]
 	if !ok || path == "" {
 		return Result{}, fmt.Errorf("%s: %w", name, ErrNotConfigured)
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = dir
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
