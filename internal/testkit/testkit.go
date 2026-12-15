@@ -28,6 +28,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/config"
 	"github.com/darukristian16/mac-remote-dev/internal/health"
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
+	"github.com/darukristian16/mac-remote-dev/internal/inbox"
 	"github.com/darukristian16/mac-remote-dev/internal/local"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
 	"github.com/darukristian16/mac-remote-dev/internal/push"
@@ -91,6 +92,8 @@ type Options struct {
 	Quick bool
 	// QuickShell is the shell runs use; default /bin/zsh.
 	QuickShell string
+	// Inbox keeps Home's items from the Services, Health and Quick commands that are on.
+	Inbox bool
 	// Health watches the fake df, top, sysctl and tailscale.
 	Health bool
 	// Push turns notifications on, sent to this stand-in push service.
@@ -169,10 +172,19 @@ func Start(t testing.TB, o Options) *Console {
 		notices = server.NewNotices(ctx, pusher, o.Home)
 		onEvent = notices.Session
 	}
+	var ib *inbox.Inbox
+	if o.Inbox {
+		ib = inbox.Open(filepath.Join(filepath.Dir(o.Config), "inbox.json"), func() { hub.Notify("inbox") })
+	}
 	var sw *services.Watcher
 	if o.Services {
 		so := services.Options{Docker: progs[hostprog.Docker], State: filepath.Join(filepath.Dir(o.Config), "services.json"),
-			Poll: 100 * time.Millisecond, OnChange: func() { hub.Notify("services") }}
+			Poll: 100 * time.Millisecond, OnChange: func() {
+				hub.Notify("services")
+				if ib != nil {
+					ib.SyncServices(sw.List())
+				}
+			}}
 		if notices != nil {
 			so.OnEvent = notices.Service
 		}
@@ -183,7 +195,12 @@ func Start(t testing.TB, o Options) *Console {
 	}
 	var hw *health.Watcher
 	if o.Health {
-		ho := health.Options{Programs: progs, Home: o.Home, Poll: 50 * time.Millisecond, OnChange: func() { hub.Notify("health") }}
+		ho := health.Options{Programs: progs, Home: o.Home, Poll: 50 * time.Millisecond, OnChange: func() {
+			hub.Notify("health")
+			if ib != nil {
+				ib.SyncHealth(hw.Snapshot())
+			}
+		}}
 		if notices != nil {
 			ho.OnEvent = notices.Host
 		}
@@ -196,8 +213,13 @@ func Start(t testing.TB, o Options) *Console {
 	if o.Quick {
 		qo := quick.Options{Programs: progs, Store: ps.Store(), Shell: o.QuickShell, Dir: filepath.Join(filepath.Dir(o.Config), "runs"),
 			State: filepath.Join(filepath.Dir(o.Config), "runs.json"), Poll: 50 * time.Millisecond, OnChange: func() { hub.Notify("runs") }}
-		if notices != nil {
-			qo.OnEvent = notices.Run
+		qo.OnEvent = func(r quick.Run) {
+			if ib != nil {
+				ib.RunFinished(r, qs.LastLine(r.ID))
+			}
+			if notices != nil {
+				notices.Run(r)
+			}
 		}
 		qs = quick.New(qo)
 		qsDone := make(chan struct{})
@@ -227,7 +249,7 @@ func Start(t testing.TB, o Options) *Console {
 	go func() { _ = local.Serve(sockCtx, ln, local.Handler(local.Combine(ss, qs))); close(sockDone) }()
 	h := server.New(server.Config{
 		Resolver: Resolver, Allow: []string{Laptop, Phone}, Programs: progs,
-		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat, Projects: ps, Sessions: ss, Hub: hub, Push: pusher, Services: sw, Health: hw, Quick: qs,
+		SPA: o.SPA, HostName: "test-host", Version: "test", Heartbeat: o.Heartbeat, Projects: ps, Sessions: ss, Hub: hub, Push: pusher, Services: sw, Health: hw, Quick: qs, Inbox: ib,
 		Transcripts: transcripts.New(filepath.Join(o.Home, ".claude", "projects")),
 	})
 	s := httptest.NewServer(h)

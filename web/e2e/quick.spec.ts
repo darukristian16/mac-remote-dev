@@ -170,3 +170,18 @@ test('a notification about a run opens it, under its Project', async ({ page }) 
   await page.goBack();
   await expect(title(page)).toHaveText('app');
 });
+
+test('a run that ends is a card on Home with its last line and See output, and one of Recent Quick commands', async ({ page }) => {
+  await openProject(page);
+  await add(page, 'Run tests', 'echo 41 passed, 1 failed; exit 1');
+  await page.getByRole('button', { name: /^Run tests/ }).click();
+  await expect(page.locator('.pill')).toContainText('Failed');
+  await tab(page, 'Home').click();
+  const card = page.locator('article.alert', { hasText: 'Run tests failed' });
+  await expect(card).toContainText('app · Failed · exit 1 · 41 passed, 1 failed');
+  await expect(tab(page, 'Home')).toContainText('1 needs you');
+  await expect(page.locator('section', { has: page.getByRole('heading', { name: 'Recent Quick commands' }) }).locator('.row-title')).toHaveText(['Run tests']);
+  await card.getByRole('button', { name: 'See output' }).click();
+  await expect(title(page)).toHaveText('Run tests');
+  await expect(page.getByRole('log', { name: 'Output' })).toContainText('41 passed, 1 failed');
+});

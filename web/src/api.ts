@@ -28,6 +28,9 @@ export const healthChanged = new Store<number>(0);
 /** Counts the stream's "runs" events: a Quick command run started or ended on the Host. */
 export const runsChanged = new Store<number>(0);
 
+/** Counts the stream's "inbox" events: an item on Home was added, ended or dismissed. */
+export const inboxChanged = new Store<number>(0);
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
@@ -112,6 +115,7 @@ export function connect() {
   es.addEventListener('projects', () => { seen(); arm(); projectsChanged.update((n) => n + 1); });
   es.addEventListener('sessions', () => { seen(); arm(); sessionsChanged.update((n) => n + 1); });
   es.addEventListener('services', () => { seen(); arm(); servicesChanged.update((n) => n + 1); });
+  es.addEventListener('inbox', () => { seen(); arm(); inboxChanged.update((n) => n + 1); });
   es.addEventListener('runs', () => { seen(); arm(); runsChanged.update((n) => n + 1); });
   es.addEventListener('health', () => { seen(); arm(); healthChanged.update((n) => n + 1); });
   es.onerror = () => {

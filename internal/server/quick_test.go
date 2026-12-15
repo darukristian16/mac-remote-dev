@@ -367,6 +367,9 @@ func TestRunsSurviveARestartOfTheConsole(t *testing.T) {
 	q := newQuickHost(t, nil)
 	_, r := q.run(t, q.add(t, "Hello", "echo kept", false), false)
 	q.wait(t, r.ID, "done")
+	// The run is told as done a moment before it is written to its file: a restart reads the file.
+	state := filepath.Join(filepath.Dir(q.c.Config), "runs.json")
+	waitFor(t, func() bool { b, _ := os.ReadFile(state); return strings.Contains(string(b), `"state": "done"`) })
 	q2 := testkit.Start(t, testkit.Options{Home: q.c.Home, Config: q.c.Config, Shell: "/bin/sh", Programs: q.h.programs(), Quick: true})
 	got := quickHost{q.h, q2, q.project}.get(t, r.ID)
 	if got.State != "done" || got.Name != "Hello" {

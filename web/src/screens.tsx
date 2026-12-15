@@ -4,7 +4,7 @@
  */
 import type { LucideIcon } from 'lucide-preact';
 import { useEffect, useState } from 'preact/hooks';
-import { Bell, ChevronRight, Folder, House, Monitor, Moon, Palette, Scale, Sun } from 'lucide-preact';
+import { Bell, ChevronRight, Folder, Monitor, Moon, Palette, Scale, Sun } from 'lucide-preact';
 import { AppBar } from './ui/AppBar';
 import { Icon } from './ui/Icon';
 import { Empty, NavRow, Page, Section } from './ui/Page';
@@ -18,6 +18,7 @@ import { ScrollbackScreen, SessionScreen, SessionsBoard } from './sessions';
 import { getText, hostInfo, link } from './api';
 import { openSheet, push, type Screen } from './nav';
 import { HealthSections, useHealth } from './health';
+import { HomeBody } from './home';
 import { notify, NOTIFY_WORD } from './notify';
 import { useStore } from './store';
 import { setTheme, theme, type ThemeChoice } from './theme';
@@ -40,7 +41,7 @@ function HostPill() {
 function Home() {
   return (
     <Page bar={<AppBar title="Home" actions={<HostPill />} />}>
-      <Empty icon={House} title="Nothing to show yet" body="What needs you, Pinned projects and recent Quick commands will appear here." />
+      <HomeBody />
     </Page>
   );
 }

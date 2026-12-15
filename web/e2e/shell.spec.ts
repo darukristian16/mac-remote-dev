@@ -72,7 +72,7 @@ test('losing the Host shows the unreachable banner, and it clears when the Host 
   await expect(page.getByRole('button', { name: 'Host' })).toContainText('Unreachable');
   // The last data stays on screen.
   await expect(title(page)).toHaveText('Home');
-  await expect(page.getByText('Nothing to show yet')).toBeVisible();
+  await expect(page.getByText('All quiet')).toBeVisible();
 
   await c.restart();
   await banner.getByRole('button', { name: 'Retry' }).click();

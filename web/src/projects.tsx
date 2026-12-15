@@ -48,7 +48,7 @@ function matches(p: Project, q: string): boolean {
 }
 
 /** Reads the list when a screen opens, when the Host comes back, and when the Host says it changed. */
-function useProjects(): ProjectList | null {
+export function useProjects(): ProjectList | null {
   const list = useStore(projectList);
   const l = useStore(link);
   const changed = useStore(projectsChanged);
@@ -73,7 +73,7 @@ function usePin(p: Project) {
 }
 
 /** A Project: its running Claude sessions as a status (Needs you when one waits), or its folder when none runs; and Pin or Unpin. */
-function ProjectRow({ p, sessions }: { p: Project; sessions: Session[] }) {
+export function ProjectRow({ p, sessions }: { p: Project; sessions: Session[] }) {
   const online = useHostReachable();
   const pin = usePin(p);
   const n = sessions.length;

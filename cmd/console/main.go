@@ -35,6 +35,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/health"
 	"github.com/darukristian16/mac-remote-dev/internal/hooksetup"
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
+	"github.com/darukristian16/mac-remote-dev/internal/inbox"
 	"github.com/darukristian16/mac-remote-dev/internal/local"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
 	"github.com/darukristian16/mac-remote-dev/internal/push"
@@ -132,14 +133,15 @@ func main() {
 		notices = server.NewNotices(ctx, p, cfg.Projects.Home())
 		onEvent = notices.Session
 	}
+	cfg.Inbox = inbox.Open(filepath.Join(filepath.Dir(confFile), "inbox.json"), func() { cfg.Hub.Notify("inbox") })
 	so := services.Options{Docker: progs[hostprog.Docker], State: filepath.Join(filepath.Dir(confFile), "services.json"),
-		OnChange: func() { cfg.Hub.Notify("services") }}
+		OnChange: func() { cfg.Hub.Notify("services"); cfg.Inbox.SyncServices(cfg.Services.List()) }}
 	if notices != nil {
 		so.OnEvent = notices.Service
 	}
 	cfg.Services = services.New(so)
 	go cfg.Services.Run(ctx)
-	ho := health.Options{Programs: progs, Home: cfg.Projects.Home(), OnChange: func() { cfg.Hub.Notify("health") }}
+	ho := health.Options{Programs: progs, Home: cfg.Projects.Home(), OnChange: func() { cfg.Hub.Notify("health"); cfg.Inbox.SyncHealth(cfg.Health.Snapshot()) }}
 	if notices != nil {
 		ho.OnEvent = notices.Host
 	}
@@ -147,8 +149,11 @@ func main() {
 	go cfg.Health.Run(ctx)
 	qo := quick.Options{Programs: progs, Store: cfg.Projects.Store(), Dir: quickDir(cfg.Projects.Home()), State: filepath.Join(filepath.Dir(confFile), "runs.json"),
 		OnChange: func() { cfg.Hub.Notify("runs") }}
-	if notices != nil {
-		qo.OnEvent = notices.Run
+	qo.OnEvent = func(r quick.Run) {
+		cfg.Inbox.RunFinished(r, cfg.Quick.LastLine(r.ID))
+		if notices != nil {
+			notices.Run(r)
+		}
 	}
 	cfg.Quick = quick.New(qo)
 	go cfg.Quick.Run(ctx)

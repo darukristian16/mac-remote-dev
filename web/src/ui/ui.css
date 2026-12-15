@@ -354,6 +354,18 @@ body:has(.actionbar) .toasts { bottom: calc(var(--tabbar) + var(--row) + env(saf
 @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
 @media (min-width: 900px) { .toasts { left: var(--rail); } .toasts, body:has(.actionbar) .toasts { bottom: calc(var(--s-8) + var(--row)); } }
 
+/* ---- Home's cards ----------------------------------------------------------------------------- */
+.alert { background: var(--surface); border-radius: var(--r-md); padding: var(--s-4); display: grid; grid-template-columns: 40px 1fr auto; gap: var(--s-1) var(--s-3); align-items: start; }
+.alert .badge-ic { width: 40px; height: 40px; border-radius: var(--r-sm); display: grid; place-items: center; }
+.alert.bad .badge-ic { background: var(--bad-soft); color: var(--bad); }
+.alert.warn .badge-ic { background: var(--warn-soft); color: var(--warn); }
+.alert.ok .badge-ic { background: var(--ok-soft); color: var(--ok); }
+.alert.info .badge-ic { background: var(--accent-soft); color: var(--accent); }
+.alert .a-title { font: var(--t-row); padding-top: 2px; }
+.alert .btns { grid-column: 1 / 4; margin-top: var(--s-2); display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.alert .btns > .field-err { flex-basis: 100%; }
+.alert .iconbtn { margin: calc(var(--s-2) * -1) calc(var(--s-3) * -1) 0 0; }
+
 /* ---- Quick commands --------------------------------------------------------------------------- */
 .section-actions { display: flex; align-items: center; gap: var(--s-2); }
 .qgrid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-2); }
