@@ -51,7 +51,7 @@ export async function loadRuns() {
 }
 
 /** The runs, read again when the Host says one started or ended. */
-function useRuns(): Run[] | null {
+export function useRuns(): Run[] | null {
   const l = useStore(link);
   const changed = useStore(runsChanged);
   useEffect(() => { if (l === 'online') void loadRuns(); }, [l, changed]);
@@ -83,12 +83,12 @@ async function startRun(project: string, command: string, confirmed: boolean) {
 // ---- how a run is said ---------------------------------------------------------------------------
 const SHAPE: Record<Run['state'], Status> = { running: 'running', done: 'running', failed: 'failed', stopped: 'stopped', interrupted: 'attention' };
 
-function RunState({ r }: { r: Run }) {
+export function RunState({ r }: { r: Run }) {
   if (r.state === 'running') return <span class="status-label"><span class="spin spin-sm" aria-hidden="true" /><span>Running</span></span>;
   return <StatusLabel status={SHAPE[r.state]} word={r.outcome} />;
 }
 
-const since = (iso: string) => ago(Date.now() - Date.parse(iso));
+export const since = (iso: string) => ago(Date.now() - Date.parse(iso));
 
 // ---- on the Project's screen ---------------------------------------------------------------------
 export function QuickCommands({ p }: { p: Project }) {

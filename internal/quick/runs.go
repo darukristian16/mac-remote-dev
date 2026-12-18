@@ -581,6 +581,40 @@ func (s *Service) Shutdown(ctx context.Context) (err error) {
 	return nil
 }
 
+// LastLine is the last line a run printed, cut to 100 characters; "" if it printed nothing. It often
+// says how a command went ("41 passed, 1 failed").
+func (s *Service) LastLine(id string) string {
+	f, err := os.Open(s.outputPath(id))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	from := max(0, fi.Size()-8192)
+	buf := make([]byte, fi.Size()-from)
+	if _, err := f.ReadAt(buf, from); err != nil && err != io.EOF {
+		return ""
+	}
+	text, _ := clean(buf, true)
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		l := lines[i]
+		if j := strings.LastIndexByte(l, '\r'); j >= 0 {
+			l = l[j+1:]
+		}
+		if l = strings.TrimSpace(l); l != "" {
+			if r := []rune(l); len(r) > 100 {
+				l = string(r[:99]) + "…"
+			}
+			return l
+		}
+	}
+	return ""
+}
+
 // Chunk is a piece of a run's output as text, and where the next piece starts.
 type Chunk struct {
 	Text string

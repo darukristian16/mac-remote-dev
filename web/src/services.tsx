@@ -29,13 +29,13 @@ export interface ServiceList { groups: { name: string; services: Service[] }[]; 
 export const serviceList = new Store<ServiceList | null>(null);
 const loadError = new Store('');
 /** Why the last action on a container or a group failed, by its id or "group:<name>". */
-const failures = new Store<Record<string, string>>({});
+export const failures = new Store<Record<string, string>>({});
 /** What is being done now, by the same keys. */
-const busy = new Store<Record<string, Action>>({});
+export const busy = new Store<Record<string, Action>>({});
 
-type Action = 'start' | 'stop' | 'restart';
+export type Action = 'start' | 'stop' | 'restart';
 const DONE: Record<Action, string> = { start: 'started', stop: 'stopped', restart: 'restarted' };
-const DOING: Record<Action, string> = { start: 'Starting', stop: 'Stopping', restart: 'Restarting' };
+export const DOING: Record<Action, string> = { start: 'Starting', stop: 'Stopping', restart: 'Restarting' };
 
 /** The status of each container, and of each group as all of its containers'. */
 const statusOf = (l: ServiceList | null) => new Map(l?.groups.flatMap((g) => [
@@ -57,7 +57,7 @@ export async function loadServices() {
 }
 
 /** The list, read again when the Host says a container changed. */
-function useServices(): ServiceList | null {
+export function useServices(): ServiceList | null {
   const l = useStore(link);
   const changed = useStore(servicesChanged);
   useEffect(() => { if (l === 'online') void loadServices(); }, [l, changed]);
@@ -82,7 +82,7 @@ async function run(key: string, action: Action, path: string, body: unknown, don
   }
 }
 
-function act(x: Service, action: Action) {
+export function act(x: Pick<Service, 'id' | 'name'>, action: Action) {
   void run(x.id, action, `/api/services/${x.id}/${action}`, {}, `${x.name} ${DONE[action]}`,
     action === 'stop' ? () => act(x, 'start') : undefined);
 }
@@ -111,7 +111,7 @@ function detail(x: Service): string {
 }
 
 /** A button that shows a spinner while its action is under way. */
-function ActionButton({ doing, busyWord, class: cls, disabled, onClick, label, children }: {
+export function ActionButton({ doing, busyWord, class: cls, disabled, onClick, label, children }: {
   doing: boolean; busyWord: string; class: string; disabled: boolean; onClick: () => void; label?: string; children: preact.ComponentChildren;
 }) {
   return (

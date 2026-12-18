@@ -6,6 +6,7 @@ import { Shell } from './ui/Shell';
 import { AppearanceSheet, renderScreen, screenKey } from './screens';
 import { AddProjectSheet } from './projects';
 import { AllowSheet } from './ask';
+import { useUnread } from './home';
 import { ConfirmRunSheet, QuickSheet, StopRunSheet } from './quick';
 import { NotificationsSheet, startNotify } from './notify';
 import { EndSessionSheet, NewSessionSheet, sessionList, useSessions } from './sessions';
@@ -16,9 +17,10 @@ import { startTheme } from './theme';
 
 function App() {
   const n = useStore(nav);
-  // The Sessions tab counts the sessions that need the owner.
+  // The Sessions tab counts the sessions that need the owner; the Home tab, everything that does.
   useSessions();
   const needs = useStore(sessionList)?.filter((x) => x.status === 'needs_you').length ?? 0;
+  const home = useUnread();
   const s = current(n);
   const depth = n.stacks[n.tab].length;
 
@@ -52,7 +54,7 @@ function App() {
     : ls?.s === 'stopRun' ? <StopRunSheet key={seq} open={!!n.sheet} id={ls.id} /> : null;
 
   return (
-    <Shell tab={n.tab} screenKey={key} dir={n.dir} sheet={sheet} badges={{ sessions: needs }}>
+    <Shell tab={n.tab} screenKey={key} dir={n.dir} sheet={sheet} badges={{ sessions: needs, home }}>
       {renderScreen(s)}
     </Shell>
   );

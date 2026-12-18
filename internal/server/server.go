@@ -27,6 +27,7 @@ import (
 	"github.com/darukristian16/mac-remote-dev/internal/caller"
 	"github.com/darukristian16/mac-remote-dev/internal/health"
 	"github.com/darukristian16/mac-remote-dev/internal/hostprog"
+	"github.com/darukristian16/mac-remote-dev/internal/inbox"
 	"github.com/darukristian16/mac-remote-dev/internal/projects"
 	"github.com/darukristian16/mac-remote-dev/internal/push"
 	"github.com/darukristian16/mac-remote-dev/internal/quick"
@@ -69,6 +70,8 @@ type Config struct {
 	Health *health.Watcher
 	// Quick are the Quick commands and their runs. Optional.
 	Quick *quick.Service
+	// Inbox is what Home lists. Optional.
+	Inbox *inbox.Inbox
 }
 
 // Hub fans one "something changed" signal out to every open event stream.
@@ -132,6 +135,9 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /api/push/subscribe", s.pushSubscribe)
 	mux.HandleFunc("POST /api/push/unsubscribe", s.pushUnsubscribe)
 	mux.HandleFunc("POST /api/push/test", s.pushTest)
+	mux.HandleFunc("GET /api/inbox", s.listInbox)
+	mux.HandleFunc("POST /api/inbox/dismiss", s.dismissInbox)
+	mux.HandleFunc("POST /api/inbox/clear", s.clearInbox)
 	mux.HandleFunc("GET /api/quick", s.listQuick)
 	mux.HandleFunc("POST /api/quick", s.saveQuick)
 	mux.HandleFunc("POST /api/quick/delete", s.deleteQuick)

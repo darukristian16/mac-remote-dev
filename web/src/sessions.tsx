@@ -131,9 +131,9 @@ export const running = (x: Session) => x.status !== 'ended';
  * A row opens the Terminal screen for a running session the Console started, or for one in the owner's
  * own tmux that the Host says can open.
  */
-const opens = (x: Session) => running(x) && (x.owned ? !!x.tmux : !!x.openable);
+export const opens = (x: Session) => running(x) && (x.owned ? !!x.tmux : !!x.openable);
 
-function projectOf(x: Session): Project | undefined {
+export function projectOf(x: Session): Project | undefined {
   const l = projectList.value;
   return l?.projects.find((p) => p.id === x.project) ?? l?.hidden.find((p) => p.id === x.project);
 }
